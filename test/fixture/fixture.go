@@ -65,18 +65,20 @@ func NewAuthority(t testing.TB) *Authority {
 	return &Authority{certificate: certificate, key: key, PEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
-// Issue returns a server certificate for one name, as PEM and as a tls.Certificate.
-func (a *Authority) Issue(t testing.TB, name string) (certificatePEM, keyPEM []byte, pair tls.Certificate) {
+// Issue returns a certificate for name and any further names, as PEM and as a tls.Certificate. Like
+// the certificates that the deployment issues, it serves the names and also authenticates them as a
+// client, which Edge's own certificate does toward Identity.
+func (a *Authority) Issue(t testing.TB, name string, further ...string) (certificatePEM, keyPEM []byte, pair tls.Certificate) {
 	t.Helper()
 	key := generateKey(t)
 	template := &x509.Certificate{
 		SerialNumber: serial(t),
 		Subject:      pkix.Name{CommonName: name},
-		DNSNames:     []string{name},
+		DNSNames:     append([]string{name}, further...),
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, a.certificate, &key.PublicKey, a.key)
 	if err != nil {
@@ -127,8 +129,8 @@ type Inputs struct {
 
 // NewInputs writes a complete set of inputs into a temporary directory: an instances file with one
 // Edge instance at edgeAddress, an installation file without load-balancer addresses, empty
-// directories of fragments and of contracts, the application hostname's certificate, Edge's own
-// certificate for the name edge, and the trust store, all from ca.
+// directories of fragments and of contracts, the certificate of the two public hostnames, Edge's
+// own certificate for the name edge, and the trust store, all from ca.
 func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	t.Helper()
 	in := &Inputs{Dir: t.TempDir()}
@@ -139,7 +141,7 @@ func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 			t.Fatal(err)
 		}
 	}
-	certificate, key, _ := ca.Issue(t, ApplicationHostname)
+	certificate, key, _ := ca.Issue(t, ApplicationHostname, AuthenticationHostname)
 	in.Write(t, filepath.Join("secrets", infrastructure.ApplicationCertificateFile), string(certificate))
 	in.Write(t, filepath.Join("secrets", infrastructure.ApplicationKeyFile), string(key))
 	certificate, key, _ = ca.Issue(t, string(application.EdgeSlug))
