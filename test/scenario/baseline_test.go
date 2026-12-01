@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
 	"github.com/ancyloce/contelys-cloud-edge/test/fixture"
 )
@@ -241,6 +239,36 @@ func TestARouteAnswersOnlyOnItsListenerAndARouteWithoutTheConditionOnEveryListen
 	}
 }
 
+// An external route forwards the path as the caller sent it, unless nginx had to normalize it, also
+// while Edge clears headers on it (design section 06). proxy-rewrite, the built-in plugin that
+// removes a header, forwards the path as APISIX's router matched it instead, decoded and
+// normalized, also where it only changes headers: an encoded slash then arrives as a plain slash.
+// That is why Edge clears headers without it (Edge ADR 0007).
+func TestAnExternalRouteForwardsThePathAsSentAndProxyRewriteWouldDecodeIt(t *testing.T) {
+	t.Parallel()
+	current := projectsOnly(t)
+	out := current.render(t)
+	addRoute(t, out, map[string]any{"id": "with-proxy-rewrite", "name": "with-proxy-rewrite", "uri": "/rewritten/*", "upstream_id": "projects",
+		"vars":    [][]any{{"server_port", "==", portOf(externalListener)}},
+		"plugins": map[string]any{"proxy-rewrite": map[string]any{"headers": map[string]any{"remove": []string{"X-Example"}}}}})
+	edge := startEdge(t, current.ca, out)
+
+	for _, c := range []struct{ sent, rendered, withProxyRewrite string }{
+		{"/a%2Fb%2Bc;d=e%20f?q=1%2F2&r=%20", "/a%2Fb%2Bc;d=e%20f?q=1%2F2&r=%20", "/a/b+c;d=e%20f?q=1%2F2&r=%20"},
+		{"/x/../y/./z%41", "/y/zA", "/y/zA"},
+	} {
+		for prefix, want := range map[string]string{"/api/v1/projects": c.rendered, "/rewritten": c.withProxyRewrite} {
+			before := len(current.stubs[0].recorded())
+			if got := edge.rawGet(t, externalListener, prefix+c.sent).StatusCode; got != stubStatus {
+				t.Fatalf("GET %s%s: got %d, want the answer of projects", prefix, c.sent, got)
+			}
+			if got := current.stubs[0].recorded()[before].parsed(t).RequestURI; got != prefix+want {
+				t.Errorf("GET %s%s: projects received %s, want %s", prefix, c.sent, got, prefix+want)
+			}
+		}
+	}
+}
+
 // Each APISIX worker process checks the modification time of apisix.yaml once per polling interval
 // and applies a changed file within a tenth of a second of reading it. The scenarios allow
 // applyMargin for that tenth and for the request that observes the change (section 03).
@@ -430,18 +458,21 @@ func addRoute(t *testing.T, out string, route map[string]any) {
 // addItems appends hand-written items of each kind, such as routes, to the rendered apisix.yaml.
 func addItems(t *testing.T, out string, items map[string][]any) {
 	t.Helper()
+	editRendered(t, out, func(file map[string]any) {
+		for kind, added := range items {
+			file[kind] = append(file[kind].([]any), added...)
+		}
+	})
+}
+
+// editRendered changes the rendered apisix.yaml by hand, to show what APISIX does with a file that
+// the renderer never writes.
+func editRendered(t *testing.T, out string, edit func(file map[string]any)) {
+	t.Helper()
 	path := routesFile(out)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var file map[string]any
-	if err := yaml.Unmarshal(content, &file); err != nil {
-		t.Fatal(err)
-	}
-	for kind, added := range items {
-		file[kind] = append(file[kind].([]any), added...)
-	}
+	decodeFile(t, path, &file)
+	edit(file)
 	renameIntoPlace(t, path, append(marshal(t, file), "#END\n"...))
 }
 
