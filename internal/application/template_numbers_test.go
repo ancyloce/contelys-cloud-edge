@@ -15,7 +15,9 @@ import (
 // Edge's templates are the Go code of this package (Edge ADR 0002), and every number that they
 // write into a rendered file comes from the defaults file or the inputs (section 03). This check
 // reads the package's source and finds every number in it except 0 and 1, which count, index and
-// state the fixed decisions of the design, such as a weight or "never retry".
+// state the fixed decisions of the design, such as a weight or "never retry". An HTTP status that the
+// design fixes, such as the 503 of forward-auth, is no value of an installation either: the
+// templates write it by its name in net/http, which this check does not read.
 
 // allowedNumbers are the other numbers that the package may carry, by the function that carries
 // them and with the reason. None of them is a value that an installation tunes.

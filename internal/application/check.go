@@ -57,5 +57,17 @@ func check(in Inputs) error {
 			return err
 		}
 	}
+	if len(in.Instances[IdentitySlug]) == 0 && requiresAuthentication(in.Fragments) {
+		return fmt.Errorf("the instances file lists no instance of %s, which every route with auth: %s calls", IdentitySlug, AuthRequired)
+	}
 	return checkConflicts(in.Fragments)
+}
+
+// requiresAuthentication reports whether a route of the fragments needs an authenticated caller.
+func requiresAuthentication(fragments []Fragment) bool {
+	return slices.ContainsFunc(fragments, func(fragment Fragment) bool {
+		return slices.ContainsFunc(fragment.Routes, func(route FragmentRoute) bool {
+			return route.auth() == AuthRequired
+		})
+	})
 }

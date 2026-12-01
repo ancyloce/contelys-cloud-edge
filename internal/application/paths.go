@@ -3,6 +3,7 @@ package application
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -14,13 +15,14 @@ const remainder = "/*"
 
 // checkPaths applies the rules of one fragment: it ships a fragment at all, no path lies under
 // /internal, a domain service's paths lie under /api/ and Authoring's outside it, only Authoring
-// claims the remainder, every path is in the deployable's OpenAPI contract except Authoring's, and
-// two of its routes list one path only for methods that the other does not.
+// claims the remainder, every path is in the deployable's OpenAPI contract except Authoring's, two
+// of its routes list one path only for methods that the other does not, and none of its routes
+// covers the path of one of its WebSocket routes.
 func checkPaths(fragment Fragment, contracts map[Slug][]string) error {
 	refuse := func(format string, a ...any) error {
 		return &Refusal{Fragment: fragment.Slug, Rule: fmt.Sprintf(format, a...)}
 	}
-	if fragment.Slug == keycloakSlug || fragment.Slug == EdgeSlug {
+	if fragment.Slug == KeycloakSlug || fragment.Slug == EdgeSlug {
 		return refuse("Edge's own template holds the routes to %s, so it ships no fragment", fragment.Slug)
 	}
 	authoring := fragment.Slug == AuthoringSlug
@@ -56,7 +58,38 @@ func checkPaths(fragment Fragment, contracts map[Slug][]string) error {
 			}
 		}
 	}
+	// A WebSocket handshake from another origin finds no route (section 04). APISIX's router would
+	// fall back to a route whose prefix covers the WebSocket route's path, so the fragment holds none
+	// for a method of that route.
+	for w, websocket := range fragment.Routes {
+		if websocket.traffic() != TrafficWebSocket {
+			continue
+		}
+		for r, other := range fragment.Routes {
+			if covering, path, method, found := covers(other, websocket); found && r != w {
+				return refuse("route %d: %s covers %s of route %d, a WebSocket route, for %s, so a handshake from another origin would find it", r+1, covering, path, w+1, method)
+			}
+		}
+	}
 	return nil
+}
+
+// covers reports the first prefix of route under which a path of other lies, for a method that both
+// routes list.
+func covers(route, other FragmentRoute) (covering, path, method string, found bool) {
+	for _, method := range route.Methods {
+		if !slices.Contains(other.Methods, method) {
+			continue
+		}
+		for _, covering := range route.Paths {
+			for _, path := range other.Paths {
+				if under(path, covering) {
+					return covering, path, method, true
+				}
+			}
+		}
+	}
+	return "", "", "", false
 }
 
 // checkConflicts refuses a path of one fragment that equals a path of another or lies under it, so

@@ -3,7 +3,10 @@
 // configuration revision (Edge detailed design, section 03).
 package application
 
-import "regexp"
+import (
+	"cmp"
+	"regexp"
+)
 
 // Request names the renderer's inputs and its output directory, as the command line gives them.
 type Request struct {
@@ -52,9 +55,13 @@ type Instances map[Slug][]Instance
 // renderer writes an apisix.yaml for.
 const EdgeSlug Slug = "edge"
 
-// keycloakSlug names Keycloak's instances in the instances file. Keycloak is an infrastructure
+// KeycloakSlug names Keycloak's instances in the instances file and Keycloak's own certificate. Keycloak is an infrastructure
 // product and not a deployable, so Edge's own template holds its routes (section 03).
-const keycloakSlug Slug = "keycloak"
+const KeycloakSlug Slug = "keycloak"
+
+// IdentitySlug is Identity's slug. Its instances in the instances file are the ones that the loopback
+// route calls for every request that needs an authenticated caller (section 04).
+const IdentitySlug Slug = "identity"
 
 // AuthoringSlug is Authoring's slug. Its fragment alone may claim the remainder of the application
 // hostname, and it has no OpenAPI contract (section 03).
@@ -103,6 +110,13 @@ type FragmentRoute struct {
 	Traffic TrafficClass `yaml:"traffic"`
 }
 
+// auth is the route's auth field, or its default: a route needs an authenticated caller unless it
+// says otherwise.
+func (r FragmentRoute) auth() Auth { return cmp.Or(r.Auth, AuthRequired) }
+
+// traffic is the route's traffic field, or its default.
+func (r FragmentRoute) traffic() TrafficClass { return cmp.Or(r.Traffic, TrafficAPI) }
+
 // Auth says whether a route needs an authenticated caller.
 type Auth string
 
@@ -126,9 +140,57 @@ const (
 // Defaults holds the values of the defaults file that the renderer uses so far. The file holds
 // more, which later parts of the renderer read.
 type Defaults struct {
+	Identity                IdentityDefaults `yaml:"identity"`
+	Keycloak                KeycloakDefaults `yaml:"keycloak"`
 	Listeners               Listeners        `yaml:"listeners"`
+	HTTPSPort               int              `yaml:"https_port"`
 	Instance                InstanceDefaults `yaml:"instance"`
 	StrictTransportSecurity string           `yaml:"strict_transport_security"`
+	TrafficClasses          TrafficClasses   `yaml:"traffic_classes"`
+}
+
+// IdentityDefaults are the values of Identity's contract that Edge depends on. They are provisional
+// until Identity's OpenAPI contract states them (section 13). The renderer writes the path and the
+// name of the limit-key header, and the stub Identity of the scenarios keeps to the sizes.
+type IdentityDefaults struct {
+	AuthenticationPath    string `yaml:"authentication_path"`
+	LimitKeyHeader        string `yaml:"limit_key_header"`
+	LimitKeyMaxBytes      int    `yaml:"limit_key_max_bytes"`
+	InternalTokenMaxBytes int    `yaml:"internal_token_max_bytes"`
+}
+
+// KeycloakDefaults are the values of Keycloak that Edge's own routes to it carry. Identity owns the
+// application realm and names it.
+type KeycloakDefaults struct {
+	ApplicationRealm string `yaml:"application_realm"`
+}
+
+// TrafficClasses hold the values of the traffic classes that the renderer uses so far (section 05).
+type TrafficClasses struct {
+	Authentication AuthenticationClass `yaml:"authentication"`
+	WebSocket      WebSocketClass      `yaml:"websocket"`
+}
+
+// WebSocketClass holds the timeouts of a WebSocket route: the wait for the upstream's connection,
+// and the idle timeout, after which Edge closes a connection on which nothing passes.
+type WebSocketClass struct {
+	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
+	IdleTimeoutS       int        `yaml:"idle_timeout_s"`
+}
+
+// AuthenticationClass holds the timeouts of the call to Identity: the one that bounds forward-auth's
+// whole call, and the loopback route's own toward Identity, which lie above it.
+type AuthenticationClass struct {
+	IdentityCallTimeoutMS int        `yaml:"identity_call_timeout_ms"`
+	LoopbackTimeoutsMS    TimeoutsMS `yaml:"loopback_timeouts_ms"`
+}
+
+// TimeoutsMS are the timeouts of an upstream in milliseconds. Each bounds the wait between two
+// operations, not a whole request.
+type TimeoutsMS struct {
+	Connect int `yaml:"connect"`
+	Send    int `yaml:"send"`
+	Read    int `yaml:"read"`
 }
 
 // Listeners are the ports of an Edge instance's listeners.
