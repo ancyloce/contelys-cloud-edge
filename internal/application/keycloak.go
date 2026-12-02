@@ -24,16 +24,7 @@ func keycloakRoutes(in Inputs) []Route {
 	}
 	routes := make([]Route, len(families))
 	for i, family := range families {
-		routes[i] = Route{
-			ID:         routeID("external", KeycloakSlug, family.paths, family.methods),
-			Name:       routeName(KeycloakSlug, family.paths, family.methods),
-			Host:       in.Installation.AuthenticationHostname,
-			URIs:       family.paths,
-			Methods:    family.methods,
-			Vars:       onListener(in.Defaults.Listeners.ExternalPort),
-			UpstreamID: string(KeycloakSlug),
-			Plugins:    externalPlugins(in.Defaults),
-		}
+		routes[i] = publicRoute(in, in.Installation.AuthenticationHostname, KeycloakSlug, family.paths, family.methods)
 	}
 	return routes
 }

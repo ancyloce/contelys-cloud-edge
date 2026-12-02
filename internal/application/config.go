@@ -144,8 +144,7 @@ func renderConfig(in Inputs) ConfigFile {
 		tlsListeners = []Listen{{Port: listeners.InternalPort}}
 		proxyProtocol = &ProxyProtocol{ListenHTTPSPort: listeners.ExternalPort}
 	}
-	maps, directives := headerClearing(in.Defaults)
-	portMap, portDirective := forwardedPort(in.Defaults)
+	clearing, forwarded := headerClearing(in.Defaults), forwardedPort(in.Defaults)
 	return ConfigFile{
 		Deployment: Deployment{Role: "data_plane", RoleDataPlane: RoleDataPlane{ConfigProvider: "yaml"}},
 		Apisix: ApisixBlock{
@@ -171,8 +170,8 @@ func renderConfig(in Inputs) ConfigFile {
 			// meets both of nginx's bounds without adding memory per request.
 			HTTPConfigurationSnippet: fmt.Sprintf(
 				"client_header_buffer_size %s;\nlarge_client_header_buffers %s;\nproxy_buffer_size %s;\nproxy_busy_buffers_size %s;\n",
-				instance.ClientHeaderBufferSize, instance.LargeClientHeaderBuffers, instance.ProxyBufferSize, instance.ProxyBufferSize) + maps + portMap,
-			HTTPServerLocationConfigurationSnippet: directives + portDirective,
+				instance.ClientHeaderBufferSize, instance.LargeClientHeaderBuffers, instance.ProxyBufferSize, instance.ProxyBufferSize) + clearing.maps + forwarded.maps,
+			HTTPServerLocationConfigurationSnippet: clearing.directives + forwarded.directives,
 			HTTP:                                   NginxHTTP{AccessLogFormat: accessLogFormat},
 		},
 		Plugins: slices.Clone(enabledPlugins),

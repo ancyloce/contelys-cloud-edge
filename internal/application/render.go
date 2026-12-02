@@ -125,44 +125,41 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 	return file, nil
 }
 
-// externalRoute renders one route of a fragment on the external listener and the application
-// hostname. Its upstream is always the deployable that ships the fragment. Its name, like its id,
-// carries its methods, because metrics are labelled by route name.
+// externalRoute renders one route of a fragment on the application hostname. Its upstream is always
+// the deployable that ships the fragment.
 func externalRoute(in Inputs, slug Slug, route FragmentRoute) Route {
 	// Until tickets 16 and 18 render the limits, timeouts and sizes of the traffic classes, every
 	// route but a WebSocket route gets APISIX's own, whatever its class.
-	vars := onListener(in.Defaults.Listeners.ExternalPort)
+	rendered := publicRoute(in, in.Installation.ApplicationHostname, slug, route.Paths, route.Methods)
 	if slices.Contains(route.Paths, remainder) {
-		vars = append(vars, outsideTheReservedPrefixes...)
+		rendered.Vars = append(rendered.Vars, outsideTheReservedPrefixes...)
 	}
-	plugins := externalPlugins(in.Defaults)
 	switch {
 	case route.auth() == AuthRequired:
-		plugins["forward-auth"] = forwardAuth(in.Defaults)
+		rendered.Plugins["forward-auth"] = forwardAuth(in.Defaults)
 	case slug != IdentitySlug:
-		plugins["traffic-label"] = cookieClearing()
-	}
-	rendered := Route{
-		ID:         fragmentRouteID(slug, route),
-		Name:       routeName(slug, route.Paths, route.Methods),
-		Host:       in.Installation.ApplicationHostname,
-		URIs:       route.Paths,
-		Methods:    route.Methods,
-		Vars:       vars,
-		UpstreamID: string(slug),
-		Plugins:    plugins,
+		rendered.Plugins["traffic-label"] = cookieClearing()
 	}
 	if route.traffic() == TrafficWebSocket {
-		class := in.Defaults.TrafficClasses.WebSocket
-		// A handshake from any other origin than the application's finds no route (section 04).
-		rendered.Vars = append(rendered.Vars, []any{"http_origin", "==", "https://" + in.Installation.ApplicationHostname})
-		// nginx relays the upgraded connection over the ordinary https upstream. It closes the
-		// connection when nothing passed in either direction for the idle timeout.
-		rendered.EnableWebSocket = true
-		idle := float64(class.IdleTimeoutS)
-		rendered.Timeout = &Timeouts{Connect: seconds(class.UpstreamTimeoutsMS.Connect), Send: idle, Read: idle}
+		rendered = webSocketRoute(in, rendered)
 	}
 	return rendered
+}
+
+// publicRoute renders a route of the external listener on one public hostname, to the upstream that
+// the slug names, with the plugins of every external route. Its name, like its id, carries its
+// methods, because metrics are labelled by route name.
+func publicRoute(in Inputs, hostname string, slug Slug, paths, methods []string) Route {
+	return Route{
+		ID:         externalRouteID(slug, paths, methods),
+		Name:       routeName(slug, paths, methods),
+		Host:       hostname,
+		URIs:       paths,
+		Methods:    methods,
+		Vars:       onListener(in.Defaults.Listeners.ExternalPort),
+		UpstreamID: string(slug),
+		Plugins:    externalPlugins(in.Defaults),
+	}
 }
 
 // externalPlugins are the plugins of every route of the external listener, on both hostnames.
@@ -198,9 +195,10 @@ func upstream(slug Slug, instances []Instance) Upstream {
 	}
 }
 
-// fragmentRouteID is the id of a fragment's route, which the external listener carries.
-func fragmentRouteID(slug Slug, route FragmentRoute) string {
-	return routeID("external", slug, route.Paths, route.Methods)
+// externalRouteID is the id of a route of the external listener. The trial load derives it for each
+// route of a fragment too, to name the fragment of a route that the trial instance did not load.
+func externalRouteID(slug Slug, paths, methods []string) string {
+	return routeID(externalListener, slug, paths, methods)
 }
 
 // routeName is a route's name: the slug, the methods and the paths, so that two routes on the same
@@ -228,8 +226,18 @@ var outsideTheReservedPrefixes = [][]any{
 // so that the id stays the same while they do, and two routes on the same paths with other methods
 // get their own ids. The hash reads the sorted paths and then the sorted methods, one per line; a
 // path starts with / and a method never does. APISIX allows at most 64 characters of [a-zA-Z0-9._-].
-func routeID(listener string, slug Slug, paths, methods []string) string {
+func routeID(on listener, slug Slug, paths, methods []string) string {
 	sortedPaths, sortedMethods := slices.Sorted(slices.Values(paths)), slices.Sorted(slices.Values(methods))
 	sum := sha256.Sum256([]byte(strings.Join(slices.Concat(sortedPaths, sortedMethods), "\n")))
-	return listener + "." + string(slug) + "." + hex.EncodeToString(sum[:6])
+	return string(on) + "." + string(slug) + "." + hex.EncodeToString(sum[:6])
 }
+
+// listener names the listener that carries a route, as the route's id begins with it. The control
+// listener carries no route of the file.
+type listener string
+
+const (
+	externalListener listener = "external"
+	internalListener listener = "internal"
+	loopbackListener listener = "loopback"
+)

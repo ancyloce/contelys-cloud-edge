@@ -4,7 +4,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"time"
 )
 
 // loopbackBody is the fixed short body that the loopback route puts in the place of the body of
@@ -39,7 +38,7 @@ var loopbackMethods = []string{http.MethodGet}
 
 // loopbackUpstreamID is the id of the loopback route's upstream. The upstream of Identity's own
 // routes carries Identity's slug, like every deployable's.
-const loopbackUpstreamID = "loopback." + string(IdentitySlug)
+const loopbackUpstreamID = string(loopbackListener) + "." + string(IdentitySlug)
 
 // loopbackRoute renders the route of the loopback listener, which carries Edge's call to Identity's
 // authentication endpoint and nothing else. It answers under any host, because forward-auth calls
@@ -47,7 +46,7 @@ const loopbackUpstreamID = "loopback." + string(IdentitySlug)
 func loopbackRoute(in Inputs) Route {
 	paths := []string{in.Defaults.Identity.AuthenticationPath}
 	return Route{
-		ID:         routeID("loopback", IdentitySlug, paths, loopbackMethods),
+		ID:         routeID(loopbackListener, IdentitySlug, paths, loopbackMethods),
 		Name:       routeName(IdentitySlug, paths, loopbackMethods),
 		URIs:       paths,
 		Methods:    loopbackMethods,
@@ -70,21 +69,12 @@ var withABody = [][]any{
 // timeouts come from the authentication traffic class and lie above forward-auth's, so that
 // forward-auth gives up first and a slow Identity gives 503 and never 504.
 func loopbackUpstream(in Inputs, instances []Instance) Upstream {
-	timeouts := in.Defaults.TrafficClasses.Authentication.LoopbackTimeoutsMS
+	loopback := in.Defaults.TrafficClasses.Authentication.LoopbackTimeoutsMS
 	rendered := upstream(IdentitySlug, instances)
 	rendered.ID = loopbackUpstreamID
 	rendered.Name = loopbackUpstreamID
 	rendered.TLS.ClientCert = in.Secrets.EdgeCertificate
 	rendered.TLS.ClientKey = in.Secrets.EdgeKey
-	rendered.Timeout = &Timeouts{
-		Connect: seconds(timeouts.Connect),
-		Send:    seconds(timeouts.Send),
-		Read:    seconds(timeouts.Read),
-	}
+	rendered.Timeout = timeouts(loopback.Connect.Duration(), loopback.Send.Duration(), loopback.Read.Duration())
 	return rendered
-}
-
-// seconds converts a timeout of the defaults file, in milliseconds, into APISIX's seconds.
-func seconds(milliseconds int) float64 {
-	return (time.Duration(milliseconds) * time.Millisecond).Seconds()
 }

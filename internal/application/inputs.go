@@ -6,6 +6,7 @@ package application
 import (
 	"cmp"
 	"regexp"
+	"time"
 )
 
 // Request names the renderer's inputs and its output directory, as the command line gives them.
@@ -55,8 +56,9 @@ type Instances map[Slug][]Instance
 // renderer writes an apisix.yaml for.
 const EdgeSlug Slug = "edge"
 
-// KeycloakSlug names Keycloak's instances in the instances file and Keycloak's own certificate. Keycloak is an infrastructure
-// product and not a deployable, so Edge's own template holds its routes (section 03).
+// KeycloakSlug names Keycloak's instances in the instances file and Keycloak's own certificate.
+// Keycloak is an infrastructure product and not a deployable, so Edge's own template holds its
+// routes (section 03).
 const KeycloakSlug Slug = "keycloak"
 
 // IdentitySlug is Identity's slug. Its instances in the instances file are the ones that the loopback
@@ -177,23 +179,38 @@ type TrafficClasses struct {
 // and the idle timeout, after which Edge closes a connection on which nothing passes.
 type WebSocketClass struct {
 	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
-	IdleTimeoutS       int        `yaml:"idle_timeout_s"`
+	IdleTimeoutS       Seconds    `yaml:"idle_timeout_s"`
 }
 
 // AuthenticationClass holds the timeouts of the call to Identity: the one that bounds forward-auth's
 // whole call, and the loopback route's own toward Identity, which lie above it.
 type AuthenticationClass struct {
-	IdentityCallTimeoutMS int        `yaml:"identity_call_timeout_ms"`
-	LoopbackTimeoutsMS    TimeoutsMS `yaml:"loopback_timeouts_ms"`
+	IdentityCallTimeoutMS Milliseconds `yaml:"identity_call_timeout_ms"`
+	LoopbackTimeoutsMS    TimeoutsMS   `yaml:"loopback_timeouts_ms"`
 }
 
 // TimeoutsMS are the timeouts of an upstream in milliseconds. Each bounds the wait between two
 // operations, not a whole request.
 type TimeoutsMS struct {
-	Connect int `yaml:"connect"`
-	Send    int `yaml:"send"`
-	Read    int `yaml:"read"`
+	Connect Milliseconds `yaml:"connect"`
+	Send    Milliseconds `yaml:"send"`
+	Read    Milliseconds `yaml:"read"`
 }
+
+// Milliseconds and Seconds are durations written as a whole number in the unit of their name: those
+// of the defaults file, whose keys name the unit, and a setting that APISIX reads in that unit,
+// such as forward-auth's timeout. Duration gives the value as a time.Duration, from which the
+// renderer takes the unit that APISIX reads elsewhere and a test its waits.
+type (
+	Milliseconds int
+	Seconds      int
+)
+
+// Duration gives the milliseconds as a time.Duration.
+func (m Milliseconds) Duration() time.Duration { return time.Duration(m) * time.Millisecond }
+
+// Duration gives the seconds as a time.Duration.
+func (s Seconds) Duration() time.Duration { return time.Duration(s) * time.Second }
 
 // Listeners are the ports of an Edge instance's listeners.
 type Listeners struct {
@@ -212,6 +229,6 @@ type InstanceDefaults struct {
 	LargeClientHeaderBuffers string `yaml:"large_client_header_buffers"`
 	ProxyBufferSize          string `yaml:"proxy_buffer_size"`
 	Drain                    struct {
-		WorkerShutdownTimeoutS int `yaml:"worker_shutdown_timeout_s"`
+		WorkerShutdownTimeoutS Seconds `yaml:"worker_shutdown_timeout_s"`
 	} `yaml:"drain"`
 }

@@ -1,5 +1,7 @@
 package application
 
+import "time"
+
 // ApisixFile is the content of one Edge instance's apisix.yaml, the file that APISIX reads in
 // file-driven mode. Every value a fragment contributes sits in a typed field, so that it cannot
 // inject YAML.
@@ -88,6 +90,11 @@ type Timeouts struct {
 	Read    float64 `yaml:"read"`
 }
 
+// timeouts renders three timeouts in APISIX's seconds.
+func timeouts(connect, send, read time.Duration) *Timeouts {
+	return &Timeouts{Connect: connect.Seconds(), Send: send.Seconds(), Read: read.Seconds()}
+}
+
 // Node is one instance in an upstream.
 type Node struct {
 	Host   string `yaml:"host"`
@@ -149,7 +156,7 @@ type ForwardAuth struct {
 	StatusOnError    int      `yaml:"status_on_error"`
 	AllowDegradation bool     `yaml:"allow_degradation"`
 	// Timeout bounds the whole call, in milliseconds.
-	Timeout int `yaml:"timeout"`
+	Timeout Milliseconds `yaml:"timeout"`
 }
 
 // RequestID is the configuration of the built-in request-id plugin, which keeps its defaults: it adds
