@@ -42,18 +42,19 @@ func (f ApisixFile) sslIDs() []string {
 // A route without a host answers whatever name the caller asks for, and a route without an upstream
 // is answered by one of its plugins.
 type Route struct {
-	ID         string         `yaml:"id"`
-	Name       string         `yaml:"name"`
-	Host       string         `yaml:"host,omitempty"`
-	URIs       []string       `yaml:"uris"`
-	Methods    []string       `yaml:"methods"`
+	ID   string   `yaml:"id"`
+	Name string   `yaml:"name"`
+	Host string   `yaml:"host,omitempty"`
+	URIs []string `yaml:"uris"`
+	// Methods are the methods that the route answers. A route without them answers every method.
+	Methods    []string       `yaml:"methods,omitempty"`
 	Vars       [][]any        `yaml:"vars"`
 	UpstreamID string         `yaml:"upstream_id,omitempty"`
 	Plugins    map[string]any `yaml:"plugins,omitempty"`
 	// EnableWebSocket asks nginx to relay the connection that a WebSocket handshake upgrades.
 	EnableWebSocket bool `yaml:"enable_websocket,omitempty"`
-	// Timeout takes the place of the upstream's timeouts on this route. Only a WebSocket route
-	// carries one.
+	// Timeout takes the place of the upstream's timeouts on this route. A WebSocket route and an
+	// internal route carry one.
 	Timeout *Timeouts `yaml:"timeout,omitempty"`
 }
 
@@ -68,9 +69,76 @@ type Upstream struct {
 	TLS          UpstreamTLS `yaml:"tls"`
 	Retries      int         `yaml:"retries"`
 	// Timeout is set on the loopback route's upstream alone. Every other upstream keeps APISIX's own
-	// timeouts until ticket 16 renders those of the traffic classes.
+	// timeouts, which a route's own take the place of: an internal route's, and a WebSocket route's.
 	Timeout *Timeouts `yaml:"timeout,omitempty"`
-	Nodes   []Node    `yaml:"nodes"`
+	// Checks are the health checks of a deployable's instances. Keycloak's upstream has none.
+	Checks *HealthChecks `yaml:"checks,omitempty"`
+	Nodes  []Node        `yaml:"nodes"`
+}
+
+// HealthChecks are APISIX's health checks of an upstream (section 07). An instance that they find
+// unhealthy receives no call while another instance of the upstream is healthy. A checker starts
+// with the first call of its upstream, and every target starts healthy.
+type HealthChecks struct {
+	Active  ActiveCheck  `yaml:"active"`
+	Passive PassiveCheck `yaml:"passive"`
+}
+
+// ActiveCheck calls the readiness endpoint of every instance. It sends the name that Edge sends as
+// Host, which pass_host and upstream_host give it, as Host and as the TLS server name, and verifies
+// the instance's certificate against it and the trust store of config.yaml. It presents no client
+// certificate.
+type ActiveCheck struct {
+	Type                   string          `yaml:"type"`
+	HTTPPath               string          `yaml:"http_path"`
+	Timeout                float64         `yaml:"timeout"`
+	HTTPSVerifyCertificate bool            `yaml:"https_verify_certificate"`
+	Healthy                ActiveHealthy   `yaml:"healthy"`
+	Unhealthy              ActiveUnhealthy `yaml:"unhealthy"`
+}
+
+// ActiveHealthy counts the answers that make an instance healthy, one check every Interval.
+type ActiveHealthy struct {
+	Interval     Seconds `yaml:"interval"`
+	HTTPStatuses []int   `yaml:"http_statuses"`
+	Successes    int     `yaml:"successes"`
+}
+
+// ActiveUnhealthy counts the failures that make an instance unhealthy, one check every Interval.
+// The statuses that count are APISIX's own list, which holds the 503 of an instance that is not
+// ready.
+type ActiveUnhealthy struct {
+	Interval     Seconds `yaml:"interval"`
+	HTTPFailures int     `yaml:"http_failures"`
+	TCPFailures  int     `yaml:"tcp_failures"`
+	Timeouts     int     `yaml:"timeouts"`
+}
+
+// PassiveCheck counts the answers of the calls themselves. A count of 0 counts nothing.
+type PassiveCheck struct {
+	Healthy   PassiveHealthy   `yaml:"healthy"`
+	Unhealthy PassiveUnhealthy `yaml:"unhealthy"`
+}
+
+// PassiveHealthy counts the answers of calls that make an instance healthy again.
+type PassiveHealthy struct {
+	Successes int `yaml:"successes"`
+}
+
+// PassiveUnhealthy counts the answers of calls, and their failed connections and timeouts, that
+// make an instance unhealthy.
+type PassiveUnhealthy struct {
+	HTTPStatuses []int `yaml:"http_statuses"`
+	HTTPFailures int   `yaml:"http_failures"`
+	TCPFailures  int   `yaml:"tcp_failures"`
+	Timeouts     int   `yaml:"timeouts"`
+}
+
+// ProxyRewrite is the configuration of the built-in proxy-rewrite plugin, which Edge uses only to
+// remove the slug from the path of an internal route. RegexURI holds a pattern and its replacement,
+// which apply to the decoded, normalized path, and the plugin forwards the result decoded.
+type ProxyRewrite struct {
+	RegexURI []string `yaml:"regex_uri"`
 }
 
 // UpstreamTLS asks APISIX to verify the upstream's certificate against the trust store of

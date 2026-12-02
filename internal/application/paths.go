@@ -210,3 +210,10 @@ func matchSegment(template, segment string) bool {
 	}
 	return regexp.MustCompile("^" + strings.Join(literals, ".+") + "$").MatchString(segment)
 }
+
+// pathAndUnder is the pattern of a uri condition that matches path, every path under it, and path
+// with a parameter after a semicolon, which some routers take for path itself. APISIX matches it
+// against the decoded and normalized path, as its router does.
+func pathAndUnder(path string) string {
+	return "^" + regexp.QuoteMeta(path) + "([/;]|$)"
+}

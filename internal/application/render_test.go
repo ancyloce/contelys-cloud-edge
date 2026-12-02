@@ -141,7 +141,7 @@ func TestAuthoringsRemainderLeavesThePathsUnderAPIAndInternalToEdge(t *testing.T
 
 	onExternal := []any{"server_port", "==", 9443}
 	want := map[string][][]any{
-		"/*":               {onExternal, {"uri", "!", "~~", "^/api(/|$)"}, {"uri", "!", "~*", "^/internal(/|$)"}},
+		"/*":               {onExternal, {"uri", "!", "~~", "^/api([/;]|$)"}, {"uri", "!", "~*", "^/internal([/;]|$)"}},
 		"/editor/*":        {onExternal},
 		"/api/v1/projects": {onExternal},
 	}
@@ -177,8 +177,9 @@ func TestTheTrialLoadStartsTheImageWithTheCandidateFilesOnceForEachDistinctFile(
 	if candidate.Image != image || candidate.TrustStore != in.Secrets.TrustStore {
 		t.Errorf("image %q, trust store %q", candidate.Image, candidate.TrustStore)
 	}
-	// The fragment's route and the fixed-response route.
-	if routes := candidate.File.Routes; len(routes) != 2 || routes[0].ID != "external.projects.cec1c806d8c4" || routes[1].ID != "internal.edge.937ee30909fc" {
+	// The fragment's route, the internal route to projects and the fixed-response route.
+	if routes := candidate.File.Routes; len(routes) != 3 || routes[0].ID != "external.projects.cec1c806d8c4" ||
+		routes[1].ID != "internal.projects.e06b42ce01a1" || routes[2].ID != "internal.edge.937ee30909fc" {
 		t.Errorf("routes of the candidate apisix.yaml: %+v", routes)
 	}
 	// The candidate config.yaml is the installation's, with its listeners and its list of plugins.
@@ -253,6 +254,10 @@ func TestTheRulesAdmitWhatSection03Allows(t *testing.T) {
 		{"Authoring's remainder beside the paths of other deployables, without a contract", func(in *application.Inputs) {
 			withFragment(in, "authoring", nil, anonymous([]string{"/*", "/editor/*"}, "GET", "HEAD"))
 		}},
+		// Edge's own instances make no upstream, because the load balancer drains them (section 07).
+		{"Edge's own instances, every one with the weight 0", func(in *application.Inputs) {
+			in.Instances["edge"][0].Weight = 0
+		}},
 		{"a path of one deployable beside a prefix of another that does not cover it", func(in *application.Inputs) {
 			withFragment(in, "search", []string{"/api/v1/projects-search", "/api/v1/search/{query}"},
 				anonymous([]string{"/api/v1/projects-search", "/api/v1/search/*"}, "GET"))
@@ -296,6 +301,17 @@ func TestEachRuleRefusesItsFixtureAndNothingIsWritten(t *testing.T) {
 		{"a weight other than 0 and 1", func(in *application.Inputs) {
 			in.Instances["projects"][0].Weight = 2
 		}, false, "the instances file: projects, instance 1: the weight is 1 to serve or 0 to drain, not 2"},
+		// A weight of 0 takes an instance out only while another instance of its upstream serves:
+		// where every weight is 0, APISIX still sends every call to the instances (section 07).
+		{"every instance of a deployable drained", func(in *application.Inputs) {
+			in.Instances["projects"][0].Weight = 0
+			in.Instances["projects"][1].Weight = 0
+		}, false, "the instances file: projects: no instance serves, and the last one may not drain"},
+		// Every deployable of the file gets an upstream and an internal route (section 07), which
+		// APISIX drops without an instance.
+		{"a deployable listed without an instance", func(in *application.Inputs) {
+			in.Instances["search"] = nil
+		}, false, "the instances file: search lists no instance"},
 		{"no Edge instance", func(in *application.Inputs) {
 			delete(in.Instances, "edge")
 		}, false, "the instances file lists no instance of edge"},
