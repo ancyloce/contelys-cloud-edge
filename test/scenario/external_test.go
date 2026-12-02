@@ -8,6 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,11 +78,7 @@ func TestAuthoringAnswersTheRemainderOutsideTheAPIAndNeverAnInternalPath(t *test
 	ca := fixture.NewAuthority(t)
 	authoring := startStub(t, ca, application.AuthoringSlug, string(application.AuthoringSlug))
 	projects := startStub(t, ca, "projects", "projects")
-	out := setup{ca: ca, stubs: []*stub{authoring, projects}, fragments: map[application.Slug]string{
-		application.AuthoringSlug: authoringFragment,
-		"projects":                projectsFragment,
-	}}.render(t)
-	edge := startEdge(t, ca, out)
+	edge := startEdge(t, ca, authoringAndProjects(ca, authoring, projects).render(t))
 
 	answered := map[string]string{"/": "authoring", "/editor/page": "authoring", "/apiary": "authoring", "/api/v1/projects/42": "projects"}
 	for path, slug := range answered {
@@ -89,8 +88,7 @@ func TestAuthoringAnswersTheRemainderOutsideTheAPIAndNeverAnInternalPath(t *test
 		}
 	}
 	for _, path := range []string{"/api", "/api/", "/api/v1/unknown", "/internal", "/internal/v1/authentication", "/INTERNAL/v1/authentication", "/%69nternal/v1/authentication"} {
-		response := edge.get(t, externalListener, path, nil)
-		if response.StatusCode != http.StatusNotFound || response.Header.Get(stubHeader) != "" {
+		if response := edge.get(t, externalListener, path, nil); !refusedByEdge(response) {
 			t.Errorf("GET %s: got %d from %q, want Edge's 404", path, response.StatusCode, response.Header.Get(stubHeader))
 		}
 	}
@@ -98,6 +96,90 @@ func TestAuthoringAnswersTheRemainderOutsideTheAPIAndNeverAnInternalPath(t *test
 		t.Errorf("Authoring received %d requests, want the 3 outside /api/", got)
 	}
 }
+
+// authoringAndProjects is an installation in which Authoring claims the remainder of the
+// application hostname and projects its paths under /api/.
+func authoringAndProjects(ca *fixture.Authority, authoring, projects *stub) setup {
+	return setup{ca: ca, stubs: []*stub{authoring, projects}, fragments: map[application.Slug]string{
+		application.AuthoringSlug: authoringFragment,
+		"projects":                projectsFragment,
+	}}
+}
+
+// V12, on the external listener: a request reaches its domain service byte for byte, its request
+// line, its header lines in their order, with the letters and the spaces of each, and its body,
+// except the headers that Edge writes in place of the client's: Host, which carries the domain
+// service's name, the forwarded headers, X-Real-IP and the request ID. A path that nginx had to
+// normalize arrives normalized and decoded (section 06). nginx frames the body itself: it writes
+// Content-Length, with the client's value, ahead of the client's header lines, and drops
+// Connection, which concerns the client's connection alone.
+func TestAnExternalRequestReachesItsDomainServiceByteForByte(t *testing.T) {
+	t.Parallel()
+	ca := fixture.NewAuthority(t)
+	projects := startStub(t, ca, "projects", "projects")
+	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{projects}, fragments: map[application.Slug]string{"projects": projectsFragment}}.render(t))
+
+	const body = "{\"name\":\"a project\",\r\n\"bytes\":\"\\u00e9\"}"
+	sent := []string{
+		`If-Match: "7"`,
+		`If-None-Match: W/"6", "5"`,
+		"Idempotency-Key: 0b9c3e52-the-key-of-the-client",
+		"Content-Type: application/json; charset=utf-8",
+		"x-ExAmPle: kept  as   sent",
+		"Accept: application/json",
+		"Accept: application/problem+json",
+	}
+	// The client writes Content-Length last, so that its place shows where nginx writes its own.
+	contentLength := "Content-Length: " + strconv.Itoa(len(body))
+	for _, c := range []struct{ sent, received string }{
+		{"/api/v1/projects/a%2Fb%2Bc;d=e%20f?q=1%2F2&r=%20", "/api/v1/projects/a%2Fb%2Bc;d=e%20f?q=1%2F2&r=%20"},
+		{"/api/v1/x/../projects/./7%41", "/api/v1/projects/7A"},
+	} {
+		before := len(projects.recorded())
+		got := edge.raw(t, externalListener, fixture.ApplicationHostname, http.MethodPost, c.sent, body, slices.Concat(sent, []string{contentLength})...)
+		if got.StatusCode != stubStatus {
+			t.Fatalf("POST %s: got %d %q, want the answer of projects", c.sent, got.StatusCode, bodyOf(t, got))
+		}
+		line, headers, received := projects.recorded()[before].lines(t)
+		if want := "POST " + c.received + " HTTP/1.1"; line != want {
+			t.Errorf("request line: got %q, want %q", line, want)
+		}
+		written := map[string][]string{}
+		var kept []string
+		for _, header := range headers {
+			name, value, _ := strings.Cut(header, ": ")
+			if lower := strings.ToLower(name); slices.Contains(writtenByEdge, lower) {
+				written[lower] = append(written[lower], value)
+				continue
+			}
+			kept = append(kept, header)
+		}
+		if want := slices.Concat([]string{contentLength}, sent); !slices.Equal(kept, want) {
+			t.Errorf("POST %s: header lines:\n got %q\nwant %q", c.sent, kept, want)
+		}
+		for _, header := range []struct{ name, value string }{
+			{"host", "projects"}, {"x-forwarded-host", fixture.ApplicationHostname},
+			{"x-forwarded-proto", "https"}, {"x-forwarded-port", "443"},
+		} {
+			if got := written[header.name]; !slices.Equal(got, []string{header.value}) {
+				t.Errorf("POST %s: %s: got %q, want %q once", c.sent, header.name, got, header.value)
+			}
+		}
+		if client := written["x-real-ip"]; len(client) != 1 || net.ParseIP(client[0]) == nil || !slices.Equal(written["x-forwarded-for"], client) {
+			t.Errorf("POST %s: X-Real-IP %q and X-Forwarded-For %q, want the client's address once in each", c.sent, client, written["x-forwarded-for"])
+		}
+		if got := written["x-request-id"]; len(got) != 1 || got[0] == "" {
+			t.Errorf("POST %s: X-Request-Id %q, want one request ID of Edge's own", c.sent, got)
+		}
+		if received != body {
+			t.Errorf("POST %s: body: got %q, want %q", c.sent, received, body)
+		}
+	}
+}
+
+// writtenByEdge are the headers, in lower case, that Edge writes on an external request in place of
+// the client's (section 06).
+var writtenByEdge = []string{"host", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-real-ip", "x-request-id"}
 
 func TestAnUpstreamWhoseCertificateCarriesAnotherNameIsNeverCalled(t *testing.T) {
 	t.Parallel()
@@ -138,7 +220,7 @@ func TestBehindALoadBalancerTheExternalListenerAcceptsOnlyThePROXYProtocol(t *te
 			if err != nil {
 				return nil, err
 			}
-			if _, err := io.WriteString(conn, "PROXY TCP4 198.51.100.7 192.0.2.20 40000 443\r\n"); err != nil {
+			if _, err := io.WriteString(conn, proxyLine(443)); err != nil {
 				return nil, err
 			}
 			return tls.Client(conn, config), nil

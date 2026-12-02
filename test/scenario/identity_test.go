@@ -50,6 +50,7 @@ type identityStub struct {
 	recorder
 	ownRoutes recorder
 	values    application.IdentityDefaults
+	readiness string
 	port      int
 
 	mu       sync.Mutex
@@ -80,7 +81,7 @@ type identityAnswer struct {
 func startIdentity(t *testing.T, ca *fixture.Authority) *identityStub {
 	t.Helper()
 	_, _, pair := ca.Issue(t, string(application.IdentitySlug))
-	s := &identityStub{values: defaults(t).Identity}
+	s := &identityStub{values: defaults(t).Identity, readiness: defaults(t).HealthChecks.ReadinessPath}
 	s.port = serve(t, &tls.Config{
 		Certificates: []tls.Certificate{pair},
 		ClientAuth:   tls.VerifyClientCertIfGiven,
@@ -103,6 +104,12 @@ func (s *identityStub) answers(answer identityAnswer) {
 }
 
 func (s *identityStub) handle(w http.ResponseWriter, r *http.Request) {
+	// Edge's active health check calls the readiness endpoint of both upstreams of Identity, apart
+	// from the calls that a scenario counts.
+	if r.URL.Path == s.readiness {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.URL.Path != s.values.AuthenticationPath {
 		s.ownRoutes.record(r)
 		answerAs(w, application.IdentitySlug)
