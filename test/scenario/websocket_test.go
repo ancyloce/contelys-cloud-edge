@@ -67,7 +67,7 @@ func withAShortIdleTimeout(t *testing.T) func(out string) {
 // reconnect is admitted with the same cookie; the handshake with the ended session is refused with
 // 401. A frame larger than 65,535 bytes passes in both directions, because nginx relays the
 // upgraded connection.
-func TestV13LiveEditingConnectsWithTheSessionCookieIdlesOutAndReconnects(t *testing.T) {
+func TestLiveEditingConnectsWithTheSessionCookieIdlesOutAndReconnects(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticatedWith(t, withAShortIdleTimeout(t))
 	header := http.Header{"Cookie": {signedIn}, "Origin": {applicationOrigin}}
@@ -153,7 +153,7 @@ func TestV13LiveEditingConnectsWithTheSessionCookieIdlesOutAndReconnects(t *test
 
 // V15: a WebSocket handshake from another origin than the application's finds no route, so it
 // reaches neither Identity nor the upstream.
-func TestV15AHandshakeFromAnotherOriginFindsNoRoute(t *testing.T) {
+func TestAHandshakeFromAnotherOriginFindsNoRoute(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 

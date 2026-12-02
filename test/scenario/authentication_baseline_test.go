@@ -4,8 +4,6 @@ package scenario
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +64,7 @@ func TestWithoutTheFixedBodyForwardAuthRelaysIdentitysBodyAndReadsAllOfItIntoMem
 // caller is answered while Identity still owes the rest of its body.
 func TestTheFixedBodyEndsIdentitysAnswerAtItsFirstChunk(t *testing.T) {
 	t.Parallel()
-	timeout := time.Duration(defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS) * time.Millisecond
+	timeout := defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS.Duration()
 	env := startAuthenticated(t)
 	env.identity.answers(identityAnswer{status: http.StatusOK, bodyBytes: oversizedBody, stalls: true})
 
@@ -110,7 +108,7 @@ func TestWithoutItsConditionTheFixedBodyFollowsAnAnswerWithoutABodyAndTheCallFai
 // the loopback route lie above forward-auth's (V03, Edge ADR 0006).
 func TestALoopbackConnectTimeoutBelowForwardAuthsGivesTheCaller504(t *testing.T) {
 	t.Parallel()
-	timeout := time.Duration(defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS) * time.Millisecond
+	timeout := defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS.Duration()
 	env := startAuthenticatedWith(t, editLoopback(t, func(_, upstream map[string]any) {
 		upstream["timeout"].(map[string]any)["connect"] = (timeout / 2).Seconds()
 	}))
@@ -161,13 +159,9 @@ func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing
 func TestAnUnknownHTTPClientOfForwardAuthRefusesEveryAuthenticatedRequest(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticatedWith(t, func(out string) {
-		path := filepath.Join(out, "config.yaml")
-		var config map[string]any
-		decodeFile(t, path, &config)
-		config["plugin_attr"].(map[string]any)["forward-auth"] = map[string]any{"http_client": "no-such-client"}
-		if err := os.WriteFile(path, marshal(t, config), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		editConfig(t, out, func(config map[string]any) {
+			config["plugin_attr"].(map[string]any)["forward-auth"] = map[string]any{"http_client": "no-such-client"}
+		})
 	})
 
 	for range 2 {

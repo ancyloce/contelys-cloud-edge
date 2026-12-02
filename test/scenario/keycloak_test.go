@@ -175,7 +175,7 @@ func routed(response *http.Response) bool {
 // administration console, account console, client registration, health and metrics, and the paths
 // that the design leaves unpublished, find no route. The issuer that Keycloak reports on its
 // internal address is the authentication hostname.
-func TestV19TheAuthenticationHostnamePublishesKeycloaksSignInPagesAndNothingElse(t *testing.T) {
+func TestTheAuthenticationHostnamePublishesKeycloaksSignInPagesAndNothingElse(t *testing.T) {
 	t.Parallel()
 	ca := fixture.NewAuthority(t)
 	keycloak := startKeycloak(t, ca)

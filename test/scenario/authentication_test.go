@@ -270,7 +270,7 @@ func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t
 // V01: Identity answers with a status outside its contract. A request reaches a domain service only
 // with an internal token that Identity issued in that answer, whatever status below 300 carried it.
 // A status of 300 or above is relayed, and no domain service is called.
-func TestV01AStatusOutsideIdentitysContractAdmitsOnlyWithItsTokenOrIsRelayed(t *testing.T) {
+func TestAStatusOutsideIdentitysContractAdmitsOnlyWithItsTokenOrIsRelayed(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 	call := func(status int) *http.Response {
@@ -317,7 +317,7 @@ func TestV01AStatusOutsideIdentitysContractAdmitsOnlyWithItsTokenOrIsRelayed(t *
 // V02: Identity answers 200 without a token. The domain service receives no Authorization header,
 // not even the one that the caller sent, and refuses the request. The same holds for every other
 // status below 300 (V01).
-func TestV02AnAnswerThatAdmitsWithoutATokenReachesTheDeployableWithoutAuthorizationAndIsRefused(t *testing.T) {
+func TestAnAnswerThatAdmitsWithoutATokenReachesTheDeployableWithoutAuthorizationAndIsRefused(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 
@@ -371,12 +371,12 @@ func TestALimitKeyOfTheCallersOwnNeverReachesTheDeployable(t *testing.T) {
 // V03: Identity does not answer, Identity's own handling runs long, and Identity refuses the
 // connection. In the first two cases the caller receives 503 within Edge's timeout, and never 504.
 // In the third the caller receives 502 at once. In no case is a domain service called.
-func TestV03AnIdentityThatIsSlowSilentOrGoneNeverAdmitsAndNeverGives504(t *testing.T) {
+func TestAnIdentityThatIsSlowSilentOrGoneNeverAdmitsAndNeverGives504(t *testing.T) {
 	t.Parallel()
 	class := defaults(t).TrafficClasses.Authentication
-	timeout := time.Duration(class.IdentityCallTimeoutMS) * time.Millisecond
+	timeout := class.IdentityCallTimeoutMS.Duration()
 	// The loopback route would give up after the least of its own timeouts, with 504.
-	loopback := time.Duration(min(class.LoopbackTimeoutsMS.Connect, class.LoopbackTimeoutsMS.Send, class.LoopbackTimeoutsMS.Read)) * time.Millisecond
+	loopback := min(class.LoopbackTimeoutsMS.Connect, class.LoopbackTimeoutsMS.Send, class.LoopbackTimeoutsMS.Read).Duration()
 	// The answer of a slow Identity arrives after forward-auth gave up, and before the loopback route
 	// would.
 	late := (timeout + loopback) / 2
@@ -446,7 +446,7 @@ const (
 // replaces it: a refusal stays a refusal, and an answer that admits still admits only with the token
 // that Identity issued in it (Edge ADR 0006). Edge's memory stays within the bound that was written
 // down before the run.
-func TestV04AnOversizedAnswerOfIdentityStaysOutOfEdgesMemoryAndAwayFromTheCaller(t *testing.T) {
+func TestAnOversizedAnswerOfIdentityStaysOutOfEdgesMemoryAndAwayFromTheCaller(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 	env.settle(t)
@@ -478,7 +478,7 @@ func TestV04AnOversizedAnswerOfIdentityStaysOutOfEdgesMemoryAndAwayFromTheCaller
 	}
 
 	grown := env.edge.peakMemory(t) - before
-	t.Logf("Edge took %d MiB of Identity's two bodies, and its peak memory grew by %d KiB", env.identity.sentOfBodies()>>20, grown>>10)
+	t.Logf("Edge took %d MiB of Identity's two bodies, and its peak memory grew by %d KiB", env.identity.bodyBytesTaken()>>20, grown>>10)
 	if grown > memoryBound {
 		t.Errorf("Edge's peak memory grew by %d MiB, above the bound of %d MiB", grown>>20, memoryBound>>20)
 	}

@@ -16,8 +16,8 @@ import (
 
 // forged are the headers of V05 that a caller sends to state an identity, a client address, a path, a
 // method or a request ID of its own: the reserved identity headers of design section 06 with the
-// limit key among them, the forwarded headers and the request ID. Every value names itself, so that it is found
-// wherever it arrives.
+// limit key among them, the forwarded headers and the request ID. Every value names itself, so that
+// it is found wherever it arrives.
 func forged(limitKeyHeader string) http.Header {
 	return http.Header{
 		"Authorization":            {"Bearer forged-internal-token"},
@@ -63,7 +63,7 @@ func withSession(header http.Header) http.Header {
 // caller's limit key, its X-Forwarded-* headers or its X-Request-Id reaches the domain service or
 // Identity as sent. The domain service receives Identity's token and limit key and Edge's own
 // forwarded headers and request ID, and no cookie.
-func TestV05OnAnAuthenticatedRouteNothingForgedReachesTheDeployableOrIdentity(t *testing.T) {
+func TestOnAnAuthenticatedRouteNothingForgedReachesTheDeployableOrIdentity(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 	sent := forged(env.identity.values.LimitKeyHeader)
@@ -135,7 +135,7 @@ func TestXForwardedPortCarriesThePortOfTheCallersHost(t *testing.T) {
 // V05, for a reserved header that arrives on several lines or in other letters: Edge clears every
 // line of it, so the request ID stays Edge's own, and nginx refuses a request with two Authorization
 // lines before any route sees it.
-func TestV05AReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing.T) {
+func TestAReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 
@@ -169,7 +169,7 @@ func TestV05AReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing
 
 // V05, on an anonymous route of another deployable than Identity: neither an internal token nor the
 // session cookie nor any other forged header reaches the deployable, and Identity is not called.
-func TestV05OnAnAnonymousRouteNeitherATokenNorTheSessionCookieReachesTheDeployable(t *testing.T) {
+func TestOnAnAnonymousRouteNeitherATokenNorTheSessionCookieReachesTheDeployable(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 	sent := forged(env.identity.values.LimitKeyHeader)
@@ -268,7 +268,7 @@ func (e *edge) logged(t *testing.T, paths ...string) logged {
 // Edge refuses, and on one whose upstream fails. Its value appears nowhere in what Edge writes, and
 // neither does an internal token. The access log holds no query string. The error-log lines of a
 // request carry its request line with the query string, which no setting removes (design section 06).
-func TestV16NeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString(t *testing.T) {
+func TestNeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
 	header := http.Header{"Cookie": {signedIn}}

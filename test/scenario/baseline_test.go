@@ -476,6 +476,19 @@ func editRendered(t *testing.T, out string, edit func(file map[string]any)) {
 	renameIntoPlace(t, path, append(marshal(t, file), "#END\n"...))
 }
 
+// editConfig decodes the config.yaml that the renderer wrote into out, hands it to edit and writes
+// it back. An instance reads config.yaml only when it starts, so the edit goes before the start.
+func editConfig(t *testing.T, out string, edit func(config map[string]any)) {
+	t.Helper()
+	path := filepath.Join(out, "config.yaml")
+	var config map[string]any
+	decodeFile(t, path, &config)
+	edit(config)
+	if err := os.WriteFile(path, marshal(t, config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // renameIntoPlace writes content beside path and renames it into place, as a deployment does.
 func renameIntoPlace(t *testing.T, path string, content []byte) {
 	t.Helper()

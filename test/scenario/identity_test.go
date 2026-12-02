@@ -38,12 +38,12 @@ const identityBody = `{"title":"a body of the stub Identity"}` + "\n"
 
 // identityStub is a stub Identity in this process (design section 04). It asks every caller for a
 // certificate and requires one on its authentication endpoint alone, where the name must be edge, as
-// Identity does. There it records every call byte for byte and answers what the scenario selected. It keeps to the authentication operation of
-// Identity's OpenAPI contract, with the values of the defaults file, which are provisional until the
-// stub reads that contract (ticket 26): the path, the name of the limit-key header, and an internal
-// token and a limit key of the largest size and in the form that the contract allows. On every other
-// path it answers as the stub of a deployable does, without asking for a certificate, as Identity
-// does on the routes of its own fragment.
+// Identity does. There it records every call byte for byte and answers what the scenario selected.
+// It keeps to the authentication operation of Identity's OpenAPI contract, with the values of the
+// defaults file, which are provisional until the stub reads that contract (ticket 26): the path,
+// the name of the limit-key header, and an internal token and a limit key of the largest size and
+// in the form that the contract allows. On every other path it answers as the stub of a deployable
+// does, without asking for a certificate, as Identity does on the routes of its own fragment.
 type identityStub struct {
 	// recorder keeps the calls of the authentication endpoint, and ownRoutes the requests of every
 	// other path.
@@ -138,11 +138,11 @@ func (s *identityStub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	time.Sleep(answer.after)
 	// The contract issues the two with a 200 alone. A faulty Identity might attach them to any status.
-	issues := selected || status == http.StatusOK
-	if issues && !answer.withoutToken {
+	issuesCredentials := selected || status == http.StatusOK
+	if issuesCredentials && !answer.withoutToken {
 		w.Header().Set("Authorization", "Bearer "+s.issue())
 	}
-	if issues && !answer.withoutLimitKey {
+	if issuesCredentials && !answer.withoutLimitKey {
 		w.Header().Set(s.values.LimitKeyHeader, s.limitKey())
 	}
 	for name, values := range answer.header {
@@ -217,8 +217,9 @@ func (s *identityStub) issuedTokens() []string {
 	return slices.Clone(s.tokens)
 }
 
-// sentOfBodies is how many bytes of the bodies that a scenario selected Edge took from this Identity.
-func (s *identityStub) sentOfBodies() int {
+// bodyBytesTaken is how many bytes of the bodies that a scenario selected Edge took from this
+// Identity.
+func (s *identityStub) bodyBytesTaken() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bodySent
