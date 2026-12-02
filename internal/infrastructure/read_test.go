@@ -75,6 +75,9 @@ routes:
 	if !strings.HasPrefix(inputs.Secrets.ApplicationKey, "-----BEGIN PRIVATE KEY-----") {
 		t.Error("the application key was not read")
 	}
+	if inputs.Secrets.AuthenticationCertificate != string(in.Read(t, "secrets/authentication.crt")) || inputs.Secrets.AuthenticationKey != string(in.Read(t, "secrets/authentication.key")) {
+		t.Error("the authentication hostname's certificate was not read")
+	}
 	if inputs.Secrets.EdgeCertificate != string(in.Read(t, "secrets/edge.crt")) || inputs.Secrets.EdgeKey != string(in.Read(t, "secrets/edge.key")) {
 		t.Error("Edge's own certificate was not read")
 	}
@@ -161,11 +164,18 @@ routes:
 routes:
   - {paths: [/api/v1/projects], methods: [GET], auth: anonymous, max_body_size: 1073741824}
 `, true, "fragment projects: breaks the fragment schema: at /routes/0/max_body_size: a fragment cannot set a raw size"},
+		// Section 04: a WebSocket handshake is authenticated like any other request.
+		{"an anonymous WebSocket route", fragmentFile, `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], auth: anonymous, traffic: websocket}
+`, true, "fragment projects: breaks the fragment schema: at /routes/0/auth: a WebSocket route cannot be anonymous"},
 
 		{"a contract that is not YAML", "contracts/projects/openapi.yaml", "openapi: [", false,
 			filepath.Join("contracts", "projects", "openapi.yaml") + ": yaml:"},
 		{"a certificate and a key that do not belong together", "secrets/application.crt", string(otherCertificate), false,
 			"application.crt and application.key: "},
+		{"the authentication hostname's certificate and a key that do not belong together", "secrets/authentication.crt", string(otherCertificate), false,
+			"authentication.crt and authentication.key: "},
 		{"Edge's own certificate and a key that do not belong together", "secrets/edge.crt", string(otherCertificate), false,
 			"edge.crt and edge.key: "},
 		{"a trust store without a certificate", "secrets/ca.crt", "not a certificate\n", false,
@@ -197,6 +207,57 @@ func TestAMissingContractsDirectoryIsAnErrorOfTheInputs(t *testing.T) {
 	var refusal *application.Refusal
 	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), "contracts") {
 		t.Errorf("got %v, want an error that names the contracts directory", err)
+	}
+}
+
+// Each public hostname's certificate must name it (section 03), so a swapped or a wrong certificate
+// fails the rendering instead of reaching a browser.
+func TestAPublicCertificateThatDoesNotNameItsHostnameIsAnErrorOfTheInputs(t *testing.T) {
+	cases := []struct {
+		file, other string
+		hostname    string
+	}{
+		{"application", "authentication", fixture.ApplicationHostname},
+		{"authentication", "application", fixture.AuthenticationHostname},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			in := newInputs(t)
+			// The other hostname's pair, whose certificate and key belong together.
+			for _, extension := range []string{".crt", ".key"} {
+				in.Write(t, "secrets/"+c.file+extension, string(in.Read(t, "secrets/"+c.other+extension)))
+			}
+
+			_, err := read(in)
+
+			var refusal *application.Refusal
+			want := c.file + ".crt does not name the hostname " + c.hostname
+			if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), want) {
+				t.Errorf("got %v, want an error of the inputs that says %q", err, want)
+			}
+		})
+	}
+}
+
+// An operator who holds one certificate for both public hostnames, or a wildcard, supplies it as
+// both pairs.
+func TestOneCertificateThatNamesBothPublicHostnamesServesAsBothPairs(t *testing.T) {
+	for _, names := range [][]string{
+		{fixture.ApplicationHostname, fixture.AuthenticationHostname},
+		{"*.example.test"},
+	} {
+		t.Run(strings.Join(names, " "), func(t *testing.T) {
+			in := newInputs(t)
+			certificate, key, _ := fixture.NewAuthority(t).Issue(t, names[0], names[1:]...)
+			for _, file := range []string{"application", "authentication"} {
+				in.Write(t, "secrets/"+file+".crt", string(certificate))
+				in.Write(t, "secrets/"+file+".key", string(key))
+			}
+
+			if _, err := read(in); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

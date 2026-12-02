@@ -15,8 +15,13 @@ import (
 
 // The secret files that the renderer reads from the secrets directory.
 const (
-	ApplicationCertificateFile = "application.crt"
-	ApplicationKeyFile         = "application.key"
+	// ApplicationCertificateFile and ApplicationKeyFile are the certificate of the application
+	// hostname, and AuthenticationCertificateFile and AuthenticationKeyFile that of the
+	// authentication hostname. Each certificate must name its hostname (section 03).
+	ApplicationCertificateFile    = "application.crt"
+	ApplicationKeyFile            = "application.key"
+	AuthenticationCertificateFile = "authentication.crt"
+	AuthenticationKeyFile         = "authentication.key"
 	// EdgeCertificateFile and EdgeKeyFile are Edge's own certificate, which carries the name edge and
 	// serves the internal listener (section 07).
 	EdgeCertificateFile = "edge.crt"
@@ -53,7 +58,7 @@ func (Files) Read(req application.Request) (application.Inputs, error) {
 	if err != nil {
 		return application.Inputs{}, err
 	}
-	secrets, err := readSecrets(req.Secrets)
+	secrets, err := readSecrets(req.Secrets, installation)
 	if err != nil {
 		return application.Inputs{}, err
 	}
@@ -82,31 +87,51 @@ func decodeStrict(path string, v any) error {
 	return nil
 }
 
-func readSecrets(dir string) (application.Secrets, error) {
+func readSecrets(dir string, installation application.Installation) (application.Secrets, error) {
 	read := func(name string) (string, error) {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		return string(content), err
 	}
 	// pair reads a certificate and its key, and checks that they belong together.
-	pair := func(certificateFile, keyFile string) (string, string, error) {
+	pair := func(certificateFile, keyFile string) (string, string, *x509.Certificate, error) {
 		certificate, err := read(certificateFile)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		key, err := read(keyFile)
 		if err != nil {
+			return "", "", nil, err
+		}
+		chain, err := tls.X509KeyPair([]byte(certificate), []byte(key))
+		if err != nil {
+			return "", "", nil, fmt.Errorf("%s and %s: %w", certificateFile, keyFile, err)
+		}
+		return certificate, key, chain.Leaf, nil
+	}
+	// public reads the pair of a public hostname, whose certificate must name it, so that a swapped
+	// or a wrong certificate fails the rendering and never reaches a browser. An empty hostname is
+	// an error of the installation file, which the application reports.
+	public := func(certificateFile, keyFile, hostname string) (string, string, error) {
+		certificate, key, leaf, err := pair(certificateFile, keyFile)
+		if err != nil {
 			return "", "", err
 		}
-		if _, err := tls.X509KeyPair([]byte(certificate), []byte(key)); err != nil {
-			return "", "", fmt.Errorf("%s and %s: %w", certificateFile, keyFile, err)
+		if hostname != "" {
+			if err := leaf.VerifyHostname(hostname); err != nil {
+				return "", "", fmt.Errorf("%s does not name the hostname %s: %w", certificateFile, hostname, err)
+			}
 		}
 		return certificate, key, nil
 	}
-	certificate, key, err := pair(ApplicationCertificateFile, ApplicationKeyFile)
+	applicationCertificate, applicationKey, err := public(ApplicationCertificateFile, ApplicationKeyFile, installation.ApplicationHostname)
 	if err != nil {
 		return application.Secrets{}, err
 	}
-	edgeCertificate, edgeKey, err := pair(EdgeCertificateFile, EdgeKeyFile)
+	authenticationCertificate, authenticationKey, err := public(AuthenticationCertificateFile, AuthenticationKeyFile, installation.AuthenticationHostname)
+	if err != nil {
+		return application.Secrets{}, err
+	}
+	edgeCertificate, edgeKey, _, err := pair(EdgeCertificateFile, EdgeKeyFile)
 	if err != nil {
 		return application.Secrets{}, err
 	}
@@ -118,7 +143,8 @@ func readSecrets(dir string) (application.Secrets, error) {
 		return application.Secrets{}, fmt.Errorf("%s holds no certificate", TrustStoreFile)
 	}
 	return application.Secrets{
-		ApplicationCertificate: certificate, ApplicationKey: key,
+		ApplicationCertificate: applicationCertificate, ApplicationKey: applicationKey,
+		AuthenticationCertificate: authenticationCertificate, AuthenticationKey: authenticationKey,
 		EdgeCertificate: edgeCertificate, EdgeKey: edgeKey,
 		TrustStore: trustStore,
 	}, nil
