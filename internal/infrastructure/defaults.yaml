@@ -16,6 +16,11 @@ identity:
   deadline_ms: 250
   internal_token_max_bytes: 1024
 
+# Keycloak's values (section 04). Identity owns the application realm and names it (Identity detailed
+# design, section 09). Edge publishes Keycloak's sign-in pages for this realm alone (ADR 0064).
+keycloak:
+  application_realm: contelys
+
 # The ports of an Edge instance's listeners (section 02). The external and internal listeners speak
 # TLS, the loopback listener plain HTTP on 127.0.0.1, and the control listener carries the Control API.
 listeners:
@@ -23,6 +28,10 @@ listeners:
   internal_port: 9444
   loopback_port: 9080
   control_port: 9090
+
+# The port of HTTPS, which a browser leaves out of the Host header. Where a caller's Host names no
+# port, Edge writes this one into X-Forwarded-Port, and not the port of its own listener (section 06).
+https_port: 443
 
 # The Strict-Transport-Security header of every external route (section 06): one year, for the
 # application hostname alone.
@@ -55,7 +64,9 @@ local_flood:
 traffic_classes:
   authentication:
     identity_call_timeout_ms: 2000
-    loopback_timeouts_ms: {connect: 1000, send: 3000, read: 3000}
+    # Each of the three lies above identity_call_timeout_ms, so that forward-auth gives up first and
+    # a slow Identity gives 503 and never 504. The connect timeout also bounds the TLS handshake.
+    loopback_timeouts_ms: {connect: 3000, send: 3000, read: 3000}
     upstream_timeouts_ms: {connect: 2000, send: 10000, read: 10000}
     body_max_bytes: 65536
     per_address_requests_per_window: 1500

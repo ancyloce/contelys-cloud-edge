@@ -21,10 +21,11 @@ const (
 )
 
 // enabledPlugins are the built-in plugins that the design uses, and no others: no plugin for CORS,
-// compression or serverless functions. mocking answers the fixed-response route.
+// compression or serverless functions. mocking answers the fixed-response route, and traffic-label
+// clears the cookie on anonymous routes.
 var enabledPlugins = []string{
 	"client-control", "forward-auth", "limit-conn", "limit-count", "limit-req", FixedResponsePlugin, "opentelemetry",
-	"prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite",
+	"prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite", "traffic-label",
 }
 
 // ConfigFile is the content of config.yaml, which the renderer writes once for the installation.
@@ -89,9 +90,25 @@ type NginxConfig struct {
 	WorkerShutdownTimeout string `yaml:"worker_shutdown_timeout"`
 	Event                 Event  `yaml:"event"`
 	// HTTPConfigurationSnippet sets the header-size limits as nginx directives, because nginx has no
-	// setting for one route and APISIX renders none (section 06).
+	// setting for one route and APISIX renders none (section 06). It also holds the maps of the
+	// headers that Edge clears on the external listener, and of the public port.
 	HTTPConfigurationSnippet string `yaml:"http_configuration_snippet"`
+	// HTTPServerLocationConfigurationSnippet holds the directives that clear those headers on every
+	// request, before any plugin runs, and the one that writes the public port into X-Forwarded-Port.
+	HTTPServerLocationConfigurationSnippet string    `yaml:"http_server_location_configuration_snippet"`
+	HTTP                                   NginxHTTP `yaml:"http"`
 }
+
+// NginxHTTP holds the settings of nginx's http block that APISIX renders.
+type NginxHTTP struct {
+	AccessLogFormat string `yaml:"access_log_format"`
+}
+
+// accessLogFormat is the line that the access log writes for a request. It carries no query string
+// and no header of the request, so neither a cookie nor a credential reaches the log (section 06):
+// $uri is the path alone, where APISIX's own format writes the request line and the Referer.
+// Ticket 19 replaces it with the JSON line of section 09.
+const accessLogFormat = `$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent $request_time $upstream_addr $upstream_status $upstream_response_time`
 
 // Event holds nginx's events block.
 type Event struct {
@@ -127,6 +144,7 @@ func renderConfig(in Inputs) ConfigFile {
 		tlsListeners = []Listen{{Port: listeners.InternalPort}}
 		proxyProtocol = &ProxyProtocol{ListenHTTPSPort: listeners.ExternalPort}
 	}
+	clearing, forwarded := headerClearing(in.Defaults), forwardedPort(in.Defaults)
 	return ConfigFile{
 		Deployment: Deployment{Role: "data_plane", RoleDataPlane: RoleDataPlane{ConfigProvider: "yaml"}},
 		Apisix: ApisixBlock{
@@ -152,7 +170,9 @@ func renderConfig(in Inputs) ConfigFile {
 			// meets both of nginx's bounds without adding memory per request.
 			HTTPConfigurationSnippet: fmt.Sprintf(
 				"client_header_buffer_size %s;\nlarge_client_header_buffers %s;\nproxy_buffer_size %s;\nproxy_busy_buffers_size %s;\n",
-				instance.ClientHeaderBufferSize, instance.LargeClientHeaderBuffers, instance.ProxyBufferSize, instance.ProxyBufferSize),
+				instance.ClientHeaderBufferSize, instance.LargeClientHeaderBuffers, instance.ProxyBufferSize, instance.ProxyBufferSize) + clearing.maps + forwarded.maps,
+			HTTPServerLocationConfigurationSnippet: clearing.directives + forwarded.directives,
+			HTTP:                                   NginxHTTP{AccessLogFormat: accessLogFormat},
 		},
 		Plugins: slices.Clone(enabledPlugins),
 		PluginAttr: PluginAttr{

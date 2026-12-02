@@ -82,6 +82,317 @@ routes:
 	equal(t, "retries", upstream["retries"], 0)
 }
 
+// withInstances lists more instances in the instances file, beside the others, as YAML.
+func withInstances(t *testing.T, in *fixture.Inputs, instances string) {
+	t.Helper()
+	in.Write(t, "instances.yaml", string(in.Read(t, "instances.yaml"))+instances)
+}
+
+// withIdentity lists two instances of Identity in the instances file, beside the others.
+func withIdentity(t *testing.T, in *fixture.Inputs) {
+	t.Helper()
+	withInstances(t, in, `
+identity:
+  - {address: 10.0.3.1, port: 8443, weight: 1}
+  - {address: 10.0.3.2, port: 8443, weight: 1}
+`)
+}
+
+// Design section 04: every external route with auth: required carries forward-auth with these
+// settings, and every external route carries request-id, so that the call to Identity always has a
+// request ID.
+func TestARouteThatRequiresAuthenticationCallsIdentityThroughTheLoopbackListener(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET, POST]}
+  - {paths: [/api/v1/projects/*], methods: [GET], auth: anonymous}
+`)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	authenticated := file.routeWithURIs(t, "/api/v1/projects")["plugins"].(map[string]any)
+	equal(t, "forward-auth", authenticated["forward-auth"], map[string]any{
+		"uri":               "http://127.0.0.1:9080/internal/v1/authentication",
+		"request_headers":   []any{"Cookie", "Origin", "traceparent", "tracestate", "X-Request-Id"},
+		"upstream_headers":  []any{"Authorization", "X-Contelys-Limit-Key", "Cookie"},
+		"client_headers":    []any{"WWW-Authenticate"},
+		"status_on_error":   503,
+		"allow_degradation": false,
+		"timeout":           2000,
+	})
+	equal(t, "request-id", authenticated["request-id"], map[string]any{})
+
+	anonymous := file.routeWithURIs(t, "/api/v1/projects/*")["plugins"].(map[string]any)
+	if _, found := anonymous["forward-auth"]; found {
+		t.Errorf("an anonymous route calls Identity: %v", anonymous)
+	}
+}
+
+// Design section 04: the loopback route forwards to Identity's authentication endpoint over mutual
+// TLS, replaces the body of every answer with a fixed short body, and waits longer for Identity than
+// forward-auth waits for the route. Its upstream is the only one that presents Edge's certificate.
+func TestTheLoopbackRouteForwardsToIdentitysAuthenticationEndpointWithEdgesCertificate(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	in.Contract(t, "identity", "/api/v1/sign-in")
+	in.Fragment(t, "identity", `
+routes:
+  - {paths: [/api/v1/sign-in], methods: [GET], auth: anonymous, traffic: authentication}
+`)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	route := file.routeWithURIs(t, "/internal/v1/authentication")
+	equal(t, "id", route["id"], "loopback.identity.502c179f3a1c")
+	equal(t, "name", route["name"], "identity GET /internal/v1/authentication")
+	equal(t, "host", route["host"], nil)
+	equal(t, "methods", route["methods"], []any{"GET"})
+	equal(t, "listener condition", route["vars"], []any{[]any{"server_port", "==", 9080}})
+	// The fixed body takes the place of every body of Identity. An answer with 204 or 304 has none.
+	equal(t, "plugins", route["plugins"], map[string]any{"response-rewrite": map[string]any{
+		"body": "authentication\n",
+		"vars": []any{[]any{"status", "~=", 204}, []any{"status", "~=", 304}},
+	}})
+
+	upstream := file.upstream(t, route["upstream_id"])
+	equal(t, "upstream id", upstream["id"], "loopback.identity")
+	equal(t, "scheme", upstream["scheme"], "https")
+	equal(t, "nodes", upstream["nodes"], []any{
+		map[string]any{"host": "10.0.3.1", "port": 8443, "weight": 1},
+		map[string]any{"host": "10.0.3.2", "port": 8443, "weight": 1},
+	})
+	equal(t, "pass_host", upstream["pass_host"], "rewrite")
+	equal(t, "upstream_host", upstream["upstream_host"], "identity")
+	equal(t, "tls", upstream["tls"], map[string]any{
+		"verify":      true,
+		"client_cert": string(in.Read(t, "secrets/edge.crt")),
+		"client_key":  string(in.Read(t, "secrets/edge.key")),
+	})
+	equal(t, "retries", upstream["retries"], 0)
+	equal(t, "timeout", upstream["timeout"], map[string]any{"connect": 3, "send": 3, "read": 3})
+
+	// The upstream of Identity's own routes presents no certificate.
+	equal(t, "tls of Identity's own routes", file.upstream(t, "identity")["tls"], map[string]any{"verify": true})
+}
+
+// Design section 06: Edge clears the reserved identity headers and a caller's X-Request-Id on every
+// request of the external listener, before any plugin runs and without a plugin that would rewrite
+// the path (Edge ADR 0007). config.yaml holds one map and one directive for each header: on the
+// external listener's port the header is set to nothing, which clears it, and on every other
+// listener to its own value.
+func TestConfigYamlClearsTheReservedHeadersOnTheExternalListener(t *testing.T) {
+	nginx := renderOK(t, newInputs(t)).config(t)["nginx_config"].(map[string]any)
+
+	var maps, directives string
+	for _, header := range [][2]string{
+		{"Authorization", "authorization"},
+		{"X-Contelys-Limit-Key", "x_contelys_limit_key"},
+		{"X-Real-IP", "x_real_ip"},
+		{"X-Client-IP", "x_client_ip"},
+		{"True-Client-IP", "true_client_ip"},
+		{"X-Original-Forwarded-For", "x_original_forwarded_for"},
+		{"X-Original-URL", "x_original_url"},
+		{"X-Rewrite-URL", "x_rewrite_url"},
+		{"X-HTTP-Method-Override", "x_http_method_override"},
+		{"X-Method-Override", "x_method_override"},
+		{"X-Request-Id", "x_request_id"},
+	} {
+		maps += "map $server_port $edge_" + header[1] + " { default $http_" + header[1] + "; 9443 \"\"; }\n"
+		directives += "more_set_input_headers \"" + header[0] + ": $edge_" + header[1] + "\";\n"
+	}
+	// Design section 06: X-Forwarded-Port carries the public port. APISIX writes the port of the Host
+	// header and, where Host has none, the port of its own listener. A browser leaves the port out
+	// only when it is that of HTTPS, so on the external listener Edge writes 443 then.
+	maps += "map \"$server_port:$http_host\" $edge_forwarded_port { default $var_x_forwarded_port; \"~^9443:[^:]+$\" 443; }\n"
+	directives += "proxy_set_header X-Forwarded-Port $edge_forwarded_port;\n"
+
+	equal(t, "the maps and the header sizes", nginx["http_configuration_snippet"],
+		"client_header_buffer_size 4k;\nlarge_client_header_buffers 4 16k;\nproxy_buffer_size 16k;\nproxy_busy_buffers_size 16k;\n"+maps)
+	equal(t, "the directives", nginx["http_server_location_configuration_snippet"], directives)
+}
+
+// ADR 0051: no deployable but Identity receives the session cookie. forward-auth removes it on a
+// route that needs an authenticated caller, after Identity has read it. On an anonymous route of
+// another deployable than Identity the built-in traffic-label plugin sets it to nothing, which
+// clears it and leaves the path alone. Identity's own anonymous routes keep it.
+func TestAnAnonymousRouteOfAnotherDeployableThanIdentityClearsTheCookie(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	in.Contract(t, "identity", "/api/v1/sign-in")
+	in.Fragment(t, "identity", `
+routes:
+  - {paths: [/api/v1/sign-in], methods: [GET], auth: anonymous, traffic: authentication}
+`)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET, POST]}
+  - {paths: [/api/v1/projects/*], methods: [GET], auth: anonymous}
+`)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	clearsTheCookie := map[string]any{"rules": []any{map[string]any{
+		"actions": []any{map[string]any{"set_headers": map[string]any{"Cookie": ""}}},
+	}}}
+	for uri, want := range map[string]any{
+		"/api/v1/projects":   nil,
+		"/api/v1/projects/*": clearsTheCookie,
+		"/api/v1/sign-in":    nil,
+	} {
+		plugins := file.routeWithURIs(t, uri)["plugins"].(map[string]any)
+		equal(t, "traffic-label on "+uri, plugins["traffic-label"], want)
+		// No external route rewrites: proxy-rewrite forwards the path decoded, also where it only
+		// changes headers.
+		if _, found := plugins["proxy-rewrite"]; found {
+			t.Errorf("%s carries proxy-rewrite", uri)
+		}
+	}
+}
+
+// Design section 04: a route with traffic: websocket matches only when the Origin header is the
+// application origin, so a handshake from another origin finds no route. It keeps the ordinary https
+// upstream and asks nginx to relay the upgraded connection, and it takes the wait for the upstream's
+// connection and the idle timeout from its traffic class. Its handshake is authenticated like every
+// other request.
+func TestAWebSocketRouteMatchesOnlyTheApplicationOriginAndTakesItsIdleTimeoutFromItsClass(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	withInstances(t, in, `
+collaboration:
+  - {address: 10.0.5.1, port: 8443, weight: 1}
+`)
+	in.Contract(t, "collaboration", "/api/v1/collaboration/documents/{documentId}")
+	in.Fragment(t, "collaboration", `
+routes:
+  - {paths: [/api/v1/collaboration/documents/*], methods: [GET], traffic: websocket}
+`)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	route := file.routeWithURIs(t, "/api/v1/collaboration/documents/*")
+	equal(t, "conditions", route["vars"], []any{
+		[]any{"server_port", "==", externalListenerPort},
+		[]any{"http_origin", "==", "https://" + fixture.ApplicationHostname},
+	})
+	equal(t, "enable_websocket", route["enable_websocket"], true)
+	equal(t, "timeout", route["timeout"], map[string]any{"connect": 2, "send": 300, "read": 300})
+	if _, found := route["plugins"].(map[string]any)["forward-auth"]; !found {
+		t.Error("the handshake of a WebSocket route is not authenticated")
+	}
+	// Never the wss scheme, whose relay in Lua limits a frame to 65,535 bytes.
+	equal(t, "scheme", file.upstream(t, route["upstream_id"])["scheme"], "https")
+
+	// No other route asks for the upgrade or carries a timeout of its own.
+	for _, other := range file.items(t, "routes") {
+		if other["id"] == route["id"] {
+			continue
+		}
+		if other["enable_websocket"] != nil || other["timeout"] != nil {
+			t.Errorf("route %v relays WebSocket connections or carries a timeout", other["id"])
+		}
+	}
+}
+
+// withKeycloak lists an instance of Keycloak in the instances file, beside the others.
+func withKeycloak(t *testing.T, in *fixture.Inputs) {
+	t.Helper()
+	withInstances(t, in, `
+keycloak:
+  - {address: 10.0.4.1, port: 8443, weight: 1}
+`)
+}
+
+// ADR 0064: Edge's own template publishes three path families of Keycloak's application realm on the
+// authentication hostname, with HEAD on the link of an action email, and nothing else of Keycloak.
+// The routes are anonymous and carry what every external route carries: the request ID and
+// Strict-Transport-Security. The reserved headers, Authorization among them, are cleared on the
+// whole external listener, and no route clears the cookie, which Keycloak's pages depend on.
+func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing.T) {
+	in := newInputs(t)
+	withKeycloak(t, in)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	var published []any
+	for _, route := range file.items(t, "routes") {
+		if route["host"] != fixture.AuthenticationHostname {
+			continue
+		}
+		name := route["name"].(string)
+		published = append(published, []any{route["id"], name, route["uris"], route["methods"]})
+		equal(t, "listener condition of "+name, route["vars"], []any{[]any{"server_port", "==", externalListenerPort}})
+		equal(t, "upstream of "+name, route["upstream_id"], "keycloak")
+		equal(t, "plugins of "+name, route["plugins"], map[string]any{
+			"request-id": map[string]any{},
+			"response-rewrite": map[string]any{"headers": map[string]any{"set": map[string]any{
+				"Strict-Transport-Security": "max-age=31536000",
+			}}},
+		})
+	}
+	equal(t, "the published routes", published, []any{
+		[]any{"external.keycloak.c0c52b5aeff7", "keycloak GET /realms/contelys/protocol/openid-connect/auth",
+			[]any{"/realms/contelys/protocol/openid-connect/auth"}, []any{"GET"}},
+		[]any{"external.keycloak.d757f574be73", "keycloak GET,POST /realms/contelys/login-actions/*",
+			[]any{"/realms/contelys/login-actions/*"}, []any{"GET", "POST"}},
+		[]any{"external.keycloak.40cb8c234762", "keycloak HEAD /realms/contelys/login-actions/action-token",
+			[]any{"/realms/contelys/login-actions/action-token"}, []any{"HEAD"}},
+		[]any{"external.keycloak.269296628cee", "keycloak GET /resources/*",
+			[]any{"/resources/*"}, []any{"GET"}},
+	})
+
+	upstream := file.upstream(t, "keycloak")
+	equal(t, "scheme", upstream["scheme"], "https")
+	equal(t, "nodes", upstream["nodes"], []any{map[string]any{"host": "10.0.4.1", "port": 8443, "weight": 1}})
+	equal(t, "pass_host", upstream["pass_host"], "rewrite")
+	equal(t, "upstream_host", upstream["upstream_host"], "keycloak")
+	equal(t, "tls", upstream["tls"], map[string]any{"verify": true})
+	equal(t, "retries", upstream["retries"], 0)
+}
+
+// Keycloak is an infrastructure product of the installation. An instances file without it, as the
+// evaluation profile has today, renders no route of the authentication hostname.
+func TestWithoutKeycloakNoRouteOfTheAuthenticationHostnameIsRendered(t *testing.T) {
+	file := renderOK(t, newInputs(t)).apisix(t, edgeAddress)
+
+	for _, route := range file.items(t, "routes") {
+		if route["host"] == fixture.AuthenticationHostname {
+			t.Errorf("a route of the authentication hostname without an instance of Keycloak: %v", route)
+		}
+	}
+}
+
+// Without Identity the installation has no loopback route, and a route that requires authentication
+// could admit nobody, so the instances file is at fault.
+func TestARouteThatRequiresAuthenticationWithoutIdentityExitsWithTwoAndWritesNothing(t *testing.T) {
+	in := newInputs(t)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET]}
+`)
+
+	code, stderr, out := render(t, in)
+
+	if code != 2 || !strings.Contains(stderr, "the instances file lists no instance of identity") {
+		t.Errorf("got exit code %d and %q", code, stderr)
+	}
+	if _, err := os.Stat(out.dir); !os.IsNotExist(err) {
+		t.Errorf("the output directory exists: %v", err)
+	}
+}
+
+func TestWithoutIdentityNoLoopbackRouteIsRendered(t *testing.T) {
+	file := renderOK(t, newInputs(t)).apisix(t, edgeAddress)
+
+	for _, route := range file.items(t, "routes") {
+		if strings.HasPrefix(route["id"].(string), "loopback.") {
+			t.Errorf("a loopback route without an instance of Identity: %v", route)
+		}
+	}
+	equal(t, "upstreams", len(file.items(t, "upstreams")), 0)
+}
+
 func TestRoutesOnTheSamePathsWithOtherMethodsGetTheirOwnIds(t *testing.T) {
 	in := newInputs(t)
 	in.Fragment(t, "projects", `
@@ -186,7 +497,7 @@ func TestARevisionThatIsNotACommitExitsWithTwoAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestApisixYamlCarriesTheApplicationCertificateAndEndsWithTheMarker(t *testing.T) {
+func TestApisixYamlCarriesACertificateForEachPublicHostnameAndEndsWithTheMarker(t *testing.T) {
 	in := newInputs(t)
 	in.Fragment(t, "projects", `
 routes:
@@ -200,16 +511,20 @@ routes:
 		t.Errorf("apisix.yaml does not end with the #END marker: %q", content[max(0, len(content)-40):])
 	}
 	ssls := out.apisix(t, edgeAddress).items(t, "ssls")
-	if len(ssls) != 2 {
-		t.Fatalf("got %d certificates, want 2", len(ssls))
+	if len(ssls) != 3 {
+		t.Fatalf("got %d certificates, want 3", len(ssls))
 	}
+	// Each public hostname is served by its own certificate (section 03).
 	equal(t, "snis", ssls[0]["snis"], []any{fixture.ApplicationHostname})
 	equal(t, "cert", ssls[0]["cert"], string(in.Read(t, "secrets/application.crt")))
 	equal(t, "key", ssls[0]["key"], string(in.Read(t, "secrets/application.key")))
+	equal(t, "snis", ssls[1]["snis"], []any{fixture.AuthenticationHostname})
+	equal(t, "cert", ssls[1]["cert"], string(in.Read(t, "secrets/authentication.crt")))
+	equal(t, "key", ssls[1]["key"], string(in.Read(t, "secrets/authentication.key")))
 	// Edge's own certificate, which carries the name edge, serves the internal listener (section 07).
-	equal(t, "snis", ssls[1]["snis"], []any{"edge"})
-	equal(t, "cert", ssls[1]["cert"], string(in.Read(t, "secrets/edge.crt")))
-	equal(t, "key", ssls[1]["key"], string(in.Read(t, "secrets/edge.key")))
+	equal(t, "snis", ssls[2]["snis"], []any{"edge"})
+	equal(t, "cert", ssls[2]["cert"], string(in.Read(t, "secrets/edge.crt")))
+	equal(t, "key", ssls[2]["key"], string(in.Read(t, "secrets/edge.key")))
 }
 
 func TestConfigYamlRunsFileDrivenModeWithTheListenersOfTheDesign(t *testing.T) {
@@ -236,12 +551,17 @@ func TestConfigYamlRunsFileDrivenModeWithTheListenersOfTheDesign(t *testing.T) {
 	equal(t, "worker connections", nginx["event"], map[string]any{"worker_connections": 10620})
 	equal(t, "open files", nginx["worker_rlimit_nofile"], 20480)
 	equal(t, "drain", nginx["worker_shutdown_timeout"], "120s")
-	equal(t, "header sizes", nginx["http_configuration_snippet"],
-		"client_header_buffer_size 4k;\nlarge_client_header_buffers 4 16k;\nproxy_buffer_size 16k;\nproxy_busy_buffers_size 16k;\n")
+	if got, want := nginx["http_configuration_snippet"].(string), "client_header_buffer_size 4k;\nlarge_client_header_buffers 4 16k;\nproxy_buffer_size 16k;\nproxy_busy_buffers_size 16k;\n"; !strings.HasPrefix(got, want) {
+		t.Errorf("header sizes: got %q, want it to start with %q", got, want)
+	}
+	// Design section 06: the access log carries no query string and no header of the request.
+	equal(t, "access log", nginx["http"], map[string]any{
+		"access_log_format": `$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent $request_time $upstream_addr $upstream_status $upstream_response_time`,
+	})
 
 	equal(t, "plugins", config["plugins"], []any{
 		"client-control", "forward-auth", "limit-conn", "limit-count", "limit-req", "mocking", "opentelemetry",
-		"prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite",
+		"prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite", "traffic-label",
 	})
 	equal(t, "plugin_attr", config["plugin_attr"], map[string]any{
 		"forward-auth": map[string]any{"http_client": "ngx_http_ffi_client"},
@@ -307,15 +627,21 @@ func TestATrialLoadThatCannotRunExitsWithTwoAndWritesNothing(t *testing.T) {
 	}
 }
 
-// The installation file reaches the rendered apisix.yaml through the application hostname.
+// The installation file reaches the rendered apisix.yaml through the application hostname. Its
+// certificate names that hostname, so that the rendering gets as far as the rendered file.
 func TestAReferenceToAnEnvironmentVariableInARenderedFileExitsWithTwoAndWritesNothing(t *testing.T) {
-	in := newInputs(t)
+	const hostname = "app${{HOST}}.example.test"
+	ca := fixture.NewAuthority(t)
+	in := newInputsFrom(t, ca)
 	in.Write(t, "installation.yaml", `
-application_hostname: app${{HOST}}.example.test
+application_hostname: `+hostname+`
 authentication_hostname: auth.example.test
 load_balancer_addresses: []
 collector_addresses: []
 `)
+	certificate, key, _ := ca.Issue(t, hostname)
+	in.Write(t, "secrets/application.crt", string(certificate))
+	in.Write(t, "secrets/application.key", string(key))
 
 	code, stderr, out := render(t, in)
 

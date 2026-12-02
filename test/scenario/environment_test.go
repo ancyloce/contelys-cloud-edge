@@ -22,17 +22,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
+	"github.com/ancyloce/contelys-cloud-edge/internal/infrastructure"
 	"github.com/ancyloce/contelys-cloud-edge/test/fixture"
 )
 
@@ -85,12 +89,60 @@ const (
 // name, and records each request byte for byte as it arrived after TLS, with the name that the
 // caller asked for in the TLS handshake.
 type stub struct {
+	recorder
 	slug application.Slug
 	port int
+	// identity, when set, is the Identity whose internal tokens this stub verifies, as a domain
+	// service does: it refuses a request that carries none of them.
+	identity *identityStub
+	// proxy, when set, stands between Edge and this stub and injects failures.
+	proxy *faultProxy
+	// echoes makes the stub a WebSocket echo upstream: it upgrades a handshake that it admits and
+	// sends every frame back.
+	echoes bool
+}
 
+// reachedAt is the port at which Edge reaches the stub: its proxy's, when it has one.
+func (s *stub) reachedAt() int {
+	if s.proxy != nil {
+		return s.proxy.port
+	}
+	return s.port
+}
+
+// answerAs writes the answer of the stub of the deployable slug.
+func answerAs(w http.ResponseWriter, slug application.Slug) {
+	w.Header().Set(stubHeader, string(slug))
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(stubStatus)
+	fmt.Fprintf(w, "answer of %s\n", slug)
+}
+
+// recorder keeps the requests that a stub received.
+type recorder struct {
 	mu       sync.Mutex
 	requests []recordedRequest
 }
+
+// record reads the request to its end and keeps it as its connection read it, byte for byte.
+func (rec *recorder) record(r *http.Request) {
+	io.Copy(io.Discard, r.Body)
+	conn := r.Context().Value(connectionKey{}).(*recordingConn)
+	request := recordedRequest{raw: conn.take(), serverName: conn.ConnectionState().ServerName}
+	rec.mu.Lock()
+	rec.requests = append(rec.requests, request)
+	rec.mu.Unlock()
+}
+
+// recorded are the requests that the stub received so far.
+func (rec *recorder) recorded() []recordedRequest {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return append([]recordedRequest(nil), rec.requests...)
+}
+
+// stubRefusal is what a stub answers a request without an internal token of its Identity.
+const stubRefusal = http.StatusUnauthorized
 
 type recordedRequest struct {
 	raw        []byte
@@ -110,42 +162,85 @@ func (r recordedRequest) parsed(t *testing.T) *http.Request {
 // startStub starts a stub for the deployable slug that presents a certificate for certificateName.
 func startStub(t *testing.T, ca *fixture.Authority, slug application.Slug, certificateName string) *stub {
 	t.Helper()
+	return startStubVerifying(t, ca, slug, certificateName, nil)
+}
+
+// startStubVerifying starts a stub that refuses a request without an internal token of identity.
+func startStubVerifying(t *testing.T, ca *fixture.Authority, slug application.Slug, certificateName string, identity *identityStub) *stub {
+	t.Helper()
+	return serveStub(t, ca, certificateName, &stub{slug: slug, identity: identity})
+}
+
+// startEchoStub starts the WebSocket echo upstream that stands in for a deployable with live
+// connections, as Collaboration is. It records every handshake byte for byte, refuses one without
+// an internal token of identity, as a domain service verifies the token at connect, and sends
+// every frame of an admitted connection back.
+func startEchoStub(t *testing.T, ca *fixture.Authority, slug application.Slug, identity *identityStub) *stub {
+	t.Helper()
+	return serveStub(t, ca, string(slug), &stub{slug: slug, identity: identity, echoes: true})
+}
+
+// serveStub starts the server of a stub, with a certificate for certificateName.
+func serveStub(t *testing.T, ca *fixture.Authority, certificateName string, s *stub) *stub {
+	t.Helper()
 	_, _, pair := ca.Issue(t, certificateName)
-	listener, err := net.Listen("tcp", "0.0.0.0:0") // the container connects through the host gateway
+	s.port = serve(t, &tls.Config{Certificates: []tls.Certificate{pair}}, s.answer)
+	return s
+}
+
+// serve starts a TLS server in this process whose connections record what they read, and returns
+// its port, which the container reaches through the host gateway.
+func serve(t *testing.T, config *tls.Config, handler http.HandlerFunc) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &stub{slug: slug, port: listener.Addr().(*net.TCPAddr).Port}
 	server := &http.Server{
-		Handler: http.HandlerFunc(s.answer),
+		Handler: handler,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connectionKey{}, c)
 		},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go server.Serve(&recordingListener{Listener: listener, config: &tls.Config{Certificates: []tls.Certificate{pair}}})
+	go server.Serve(&recordingListener{Listener: listener, config: config})
 	t.Cleanup(func() { server.Close() })
-	return s
+	return listener.Addr().(*net.TCPAddr).Port
 }
 
 type connectionKey struct{}
 
 func (s *stub) answer(w http.ResponseWriter, r *http.Request) {
-	io.Copy(io.Discard, r.Body)
-	conn := r.Context().Value(connectionKey{}).(*recordingConn)
-	s.mu.Lock()
-	s.requests = append(s.requests, recordedRequest{raw: conn.take(), serverName: conn.ConnectionState().ServerName})
-	s.mu.Unlock()
-	w.Header().Set(stubHeader, string(s.slug))
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(stubStatus)
-	fmt.Fprintf(w, "answer of %s\n", s.slug)
+	s.record(r)
+	if s.identity != nil && !s.identity.issued(r.Header.Get("Authorization")) {
+		w.WriteHeader(stubRefusal)
+		return
+	}
+	if s.echoes {
+		s.echo(w, r)
+		return
+	}
+	answerAs(w, s.slug)
 }
 
-func (s *stub) recorded() []recordedRequest {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]recordedRequest(nil), s.requests...)
+// echo upgrades the request to a WebSocket connection and sends every frame back until the
+// connection closes. The handshake comes from the application origin, which Edge alone lets pass.
+func (s *stub) echo(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{fixture.ApplicationHostname}})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(-1) // a frame of live editing may be larger than the library's own limit
+	for {
+		kind, frame, err := conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		if err := conn.Write(r.Context(), kind, frame); err != nil {
+			return
+		}
+	}
 }
 
 // recordingListener ends TLS and hands the server connections that record what they read.
@@ -191,6 +286,9 @@ type setup struct {
 	stubs                 []*stub
 	fragments             map[application.Slug]string
 	loadBalancerAddresses []string
+	// identityPort is the port at which Edge reaches Identity through the host gateway. Without it
+	// the installation has no Identity. keycloakPort is the same for Keycloak.
+	identityPort, keycloakPort int
 	// revision is the configuration revision, fixture.Revision unless set, and edges are the
 	// addresses of the Edge instances, edgeAddress alone unless set.
 	revision string
@@ -220,7 +318,13 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 		instances[application.EdgeSlug] = append(instances[application.EdgeSlug], application.Instance{Address: address, Port: 9444, Weight: 1})
 	}
 	for _, stub := range s.stubs {
-		instances[stub.slug] = []application.Instance{{Address: hostGateway, Port: stub.port, Weight: 1}}
+		instances[stub.slug] = []application.Instance{{Address: hostGateway, Port: stub.reachedAt(), Weight: 1}}
+	}
+	if s.identityPort != 0 {
+		instances[application.IdentitySlug] = []application.Instance{{Address: hostGateway, Port: s.identityPort, Weight: 1}}
+	}
+	if s.keycloakPort != 0 {
+		instances[application.KeycloakSlug] = []application.Instance{{Address: hostGateway, Port: s.keycloakPort, Weight: 1}}
 	}
 	in.Instances(t, instances)
 	in.Installation(t, s.loadBalancerAddresses...)
@@ -372,7 +476,60 @@ func startEdgeMountingAt(t *testing.T, ca *fixture.Authority, out, address, rout
 	if err != nil {
 		t.Fatalf("start Edge: %v", err)
 	}
-	return &edge{container: c.(*testcontainers.DockerContainer), ca: ca}
+	e := &edge{container: c.(*testcontainers.DockerContainer), ca: ca}
+	// A failed scenario shows what the instance logged, before the container is removed.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the log of Edge:\n%s", e.logs(t))
+		}
+	})
+	return e
+}
+
+// logs is what the instance wrote to its standard output and standard error so far: its access log
+// and its error log.
+func (e *edge) logs(t *testing.T) string {
+	t.Helper()
+	reader, err := e.container.Logs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	content, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+// peakMemory is the largest amount of memory, in bytes, that the instance's container has used since
+// it started, as its control group records it: memory.peak of control groups v2, which Linux has
+// from version 5.19 on.
+func (e *edge) peakMemory(t *testing.T) int {
+	t.Helper()
+	code, reader, err := e.container.Exec(context.Background(), []string{"cat", "/sys/fs/cgroup/memory.peak"}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	if code != 0 || err != nil {
+		t.Fatalf("the container's control group reports no peak of its memory: exit code %d: %s", code, output)
+	}
+	return peak
+}
+
+// defaults are the values of the defaults file, which a scenario measures Edge against.
+func defaults(t *testing.T) application.Defaults {
+	t.Helper()
+	values, err := infrastructure.Defaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return values
 }
 
 // containerAddress is the container's own address on its Docker network.
@@ -399,30 +556,78 @@ func (e *edge) address(t *testing.T, listener string) string {
 // Edge's certificate against the scenario's certificate authority.
 func (e *edge) client(t *testing.T, listener string) *http.Client {
 	t.Helper()
+	return e.clientFor(t, listener, fixture.ApplicationHostname)
+}
+
+// clientFor is client for one of the two public hostnames.
+func (e *edge) clientFor(t *testing.T, listener, hostname string) *http.Client {
+	t.Helper()
 	address := e.address(t, listener)
 	return &http.Client{
 		Timeout: 10 * time.Second,
+		// A redirect is an answer like any other, which a scenario reads and does not follow.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, address)
 			},
-			TLSClientConfig: &tls.Config{RootCAs: e.ca.Pool(), ServerName: fixture.ApplicationHostname},
+			TLSClientConfig: &tls.Config{RootCAs: e.ca.Pool(), ServerName: hostname},
 		},
 	}
 }
 
 func (e *edge) get(t *testing.T, listener, path string, header http.Header) *http.Response {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, "https://"+fixture.ApplicationHostname+path, nil)
+	return e.do(t, listener, http.MethodGet, path, header)
+}
+
+// do sends a request for the application hostname to one TLS listener of Edge.
+func (e *edge) do(t *testing.T, listener, method, path string, header http.Header) *http.Response {
+	t.Helper()
+	return e.doOn(t, fixture.ApplicationHostname, listener, method, path, header)
+}
+
+// doOn sends a request for one of the two public hostnames to one TLS listener of Edge.
+func (e *edge) doOn(t *testing.T, hostname, listener, method, path string, header http.Header) *http.Response {
+	t.Helper()
+	request, err := http.NewRequest(method, "https://"+hostname+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	response, err := e.client(t, listener).Do(request)
+	response, err := e.clientFor(t, listener, hostname).Do(request)
 	if err != nil {
-		t.Fatalf("GET %s on %s: %v", path, listener, err)
+		t.Fatalf("%s %s for %s on %s: %v", method, path, hostname, listener, err)
+	}
+	t.Cleanup(func() { response.Body.Close() })
+	return response
+}
+
+// rawGet sends a GET for the application hostname whose request target and header lines are written
+// exactly as given, which Go's client would clean, and returns the answer. It names the application
+// hostname as Host unless a header line does.
+func (e *edge) rawGet(t *testing.T, listener, target string, headerLines ...string) *http.Response {
+	t.Helper()
+	conn, err := tls.Dial("tcp", e.address(t, listener), &tls.Config{RootCAs: e.ca.Pool(), ServerName: fixture.ApplicationHostname})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	request := "GET " + target + " HTTP/1.1\r\nConnection: close\r\n"
+	if !slices.ContainsFunc(headerLines, func(line string) bool { return strings.HasPrefix(line, "Host:") }) {
+		request += "Host: " + fixture.ApplicationHostname + "\r\n"
+	}
+	for _, line := range headerLines {
+		request += line + "\r\n"
+	}
+	if _, err := io.WriteString(conn, request+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("GET %s on %s: %v", target, listener, err)
 	}
 	t.Cleanup(func() { response.Body.Close() })
 	return response

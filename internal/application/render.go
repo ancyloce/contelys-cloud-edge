@@ -1,10 +1,8 @@
 package application
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -83,10 +81,16 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 		Routes:    []Route{},
 		Upstreams: []Upstream{},
 		SSLs: []SSL{{
+			// Each public hostname has its own certificate (section 03).
 			ID:   "application-hostname",
 			SNIs: []string{in.Installation.ApplicationHostname},
 			Cert: in.Secrets.ApplicationCertificate,
 			Key:  in.Secrets.ApplicationKey,
+		}, {
+			ID:   "authentication-hostname",
+			SNIs: []string{in.Installation.AuthenticationHostname},
+			Cert: in.Secrets.AuthenticationCertificate,
+			Key:  in.Secrets.AuthenticationKey,
 		}, {
 			// Edge's own certificate carries the name edge and serves the internal listener (section 07).
 			ID:   string(EdgeSlug),
@@ -100,14 +104,18 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 		if len(instances) == 0 {
 			return ApisixFile{}, &Refusal{Fragment: fragment.Slug, Rule: "the instances file lists no instance of this deployable"}
 		}
-		for i, route := range fragment.Routes {
-			rendered, err := externalRoute(in, fragment.Slug, route)
-			if err != nil {
-				return ApisixFile{}, &Refusal{Fragment: fragment.Slug, Rule: fmt.Sprintf("route %d: %v", i+1, err)}
-			}
-			file.Routes = append(file.Routes, rendered)
+		for _, route := range fragment.Routes {
+			file.Routes = append(file.Routes, externalRoute(in, fragment.Slug, route))
 		}
 		file.Upstreams = append(file.Upstreams, upstream(fragment.Slug, instances))
+	}
+	if keycloak := in.Instances[KeycloakSlug]; len(keycloak) > 0 {
+		file.Routes = append(file.Routes, keycloakRoutes(in)...)
+		file.Upstreams = append(file.Upstreams, upstream(KeycloakSlug, keycloak))
+	}
+	if identity := in.Instances[IdentitySlug]; len(identity) > 0 {
+		file.Routes = append(file.Routes, loopbackRoute(in))
+		file.Upstreams = append(file.Upstreams, loopbackUpstream(in, identity))
 	}
 	revision, err := revisionRoute(in)
 	if err != nil {
@@ -117,40 +125,54 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 	return file, nil
 }
 
-// externalRoute renders one route of a fragment on the external listener and the application
-// hostname. Its upstream is always the deployable that ships the fragment. Its name, like its id,
-// carries its methods, because metrics are labelled by route name.
-func externalRoute(in Inputs, slug Slug, route FragmentRoute) (Route, error) {
-	auth := cmp.Or(route.Auth, AuthRequired)
-	traffic := cmp.Or(route.Traffic, TrafficAPI)
-	// A route that needs authentication or is a WebSocket route is never rendered without the rules
-	// that keep it safe: forward-auth arrives with ticket 09 and the WebSocket rules with ticket 12 of
-	// Edge's plan. Until tickets 16 and 18 render the limits, timeouts and sizes of
-	// the traffic classes, every route gets APISIX's own, whatever its class.
-	if auth != AuthAnonymous {
-		return Route{}, fmt.Errorf("auth %q is not rendered yet, because Edge has no forward-auth yet", auth)
-	}
-	if traffic == TrafficWebSocket {
-		return Route{}, fmt.Errorf("traffic %q is not rendered yet, because Edge has no WebSocket rules yet", traffic)
-	}
-	vars := onListener(in.Defaults.Listeners.ExternalPort)
+// externalRoute renders one route of a fragment on the application hostname. Its upstream is always
+// the deployable that ships the fragment.
+func externalRoute(in Inputs, slug Slug, route FragmentRoute) Route {
+	// Until tickets 16 and 18 render the limits, timeouts and sizes of the traffic classes, every
+	// route but a WebSocket route gets APISIX's own, whatever its class.
+	rendered := publicRoute(in, in.Installation.ApplicationHostname, slug, route.Paths, route.Methods)
 	if slices.Contains(route.Paths, remainder) {
-		vars = append(vars, outsideTheReservedPrefixes...)
+		rendered.Vars = append(rendered.Vars, outsideTheReservedPrefixes...)
 	}
+	switch {
+	case route.auth() == AuthRequired:
+		rendered.Plugins["forward-auth"] = forwardAuth(in.Defaults)
+	case slug != IdentitySlug:
+		rendered.Plugins["traffic-label"] = cookieClearing()
+	}
+	if route.traffic() == TrafficWebSocket {
+		rendered = webSocketRoute(in, rendered)
+	}
+	return rendered
+}
+
+// publicRoute renders a route of the external listener on one public hostname, to the upstream that
+// the slug names, with the plugins of every external route. Its name, like its id, carries its
+// methods, because metrics are labelled by route name.
+func publicRoute(in Inputs, hostname string, slug Slug, paths, methods []string) Route {
 	return Route{
-		ID:         fragmentRouteID(slug, route),
-		Name:       routeName(slug, route.Paths, route.Methods),
-		Host:       in.Installation.ApplicationHostname,
-		URIs:       route.Paths,
-		Methods:    route.Methods,
-		Vars:       vars,
+		ID:         externalRouteID(slug, paths, methods),
+		Name:       routeName(slug, paths, methods),
+		Host:       hostname,
+		URIs:       paths,
+		Methods:    methods,
+		Vars:       onListener(in.Defaults.Listeners.ExternalPort),
 		UpstreamID: string(slug),
-		Plugins: map[string]any{
-			"response-rewrite": ResponseRewrite{Headers: ResponseHeaders{Set: map[string]string{
-				"Strict-Transport-Security": in.Defaults.StrictTransportSecurity,
-			}}},
-		},
-	}, nil
+		Plugins:    externalPlugins(in.Defaults),
+	}
+}
+
+// externalPlugins are the plugins of every route of the external listener, on both hostnames.
+func externalPlugins(defaults Defaults) map[string]any {
+	return map[string]any{
+		// Every request carries a request ID of Edge's own, which forward-auth sends to Identity:
+		// Identity's contract requires one on every call (section 04). The caller's own is cleared
+		// before the plugin runs (section 06).
+		"request-id": RequestID{},
+		"response-rewrite": ResponseRewrite{Headers: &ResponseHeaders{Set: map[string]string{
+			"Strict-Transport-Security": defaults.StrictTransportSecurity,
+		}}},
+	}
 }
 
 // upstream renders the upstream of one deployable. Edge sends the name derived from the slug as
@@ -173,9 +195,10 @@ func upstream(slug Slug, instances []Instance) Upstream {
 	}
 }
 
-// fragmentRouteID is the id of a fragment's route, which the external listener carries.
-func fragmentRouteID(slug Slug, route FragmentRoute) string {
-	return routeID("external", slug, route.Paths, route.Methods)
+// externalRouteID is the id of a route of the external listener. The trial load derives it for each
+// route of a fragment too, to name the fragment of a route that the trial instance did not load.
+func externalRouteID(slug Slug, paths, methods []string) string {
+	return routeID(externalListener, slug, paths, methods)
 }
 
 // routeName is a route's name: the slug, the methods and the paths, so that two routes on the same
@@ -203,8 +226,18 @@ var outsideTheReservedPrefixes = [][]any{
 // so that the id stays the same while they do, and two routes on the same paths with other methods
 // get their own ids. The hash reads the sorted paths and then the sorted methods, one per line; a
 // path starts with / and a method never does. APISIX allows at most 64 characters of [a-zA-Z0-9._-].
-func routeID(listener string, slug Slug, paths, methods []string) string {
+func routeID(on listener, slug Slug, paths, methods []string) string {
 	sortedPaths, sortedMethods := slices.Sorted(slices.Values(paths)), slices.Sorted(slices.Values(methods))
 	sum := sha256.Sum256([]byte(strings.Join(slices.Concat(sortedPaths, sortedMethods), "\n")))
-	return listener + "." + string(slug) + "." + hex.EncodeToString(sum[:6])
+	return string(on) + "." + string(slug) + "." + hex.EncodeToString(sum[:6])
 }
+
+// listener names the listener that carries a route, as the route's id begins with it. The control
+// listener carries no route of the file.
+type listener string
+
+const (
+	externalListener listener = "external"
+	internalListener listener = "internal"
+	loopbackListener listener = "loopback"
+)
