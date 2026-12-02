@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Route fragment",
-  "description": "The external routes of one deployable, which Edge publishes on the application hostname (Edge detailed design, section 03). The upstream of every route is the deployable that ships the fragment. A route has only the four fields below, so a fragment cannot carry anything else; the fields under $defs name the content that section 03 forbids by the fields that would carry it, so that a refusal names the rule.",
+  "description": "The external routes of one deployable, which Edge publishes on the application hostname (Edge detailed design, section 03). The upstream of every route is the deployable that ships the fragment. A route has only the four fields below, so a fragment cannot carry anything else; the fields under $defs name the content that section 03 forbids by the fields that would carry it, so that a refusal names the rule. The condition at the end of a route refuses in the same way the one combination of values that section 04 forbids, an anonymous WebSocket route.",
   "type": "object",
   "additionalProperties": false,
   "required": ["routes"],
@@ -61,6 +61,13 @@
           "max_body_size": { "$ref": "#/$defs/rawSize" },
           "client_max_body_size": { "$ref": "#/$defs/rawSize" },
           "body_max_bytes": { "$ref": "#/$defs/rawSize" }
+        },
+        "if": {
+          "required": ["traffic"],
+          "properties": { "traffic": { "const": "websocket" } }
+        },
+        "then": {
+          "properties": { "auth": { "$ref": "#/$defs/anonymousWebSocket" } }
         }
       }
     }
@@ -89,6 +96,10 @@
     "rawSize": {
       "description": "a fragment cannot set a raw size: its traffic class selects the sizes",
       "not": {}
+    },
+    "anonymousWebSocket": {
+      "description": "a WebSocket route cannot be anonymous: its handshake is authenticated like any other request",
+      "not": { "const": "anonymous" }
     }
   }
 }

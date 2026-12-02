@@ -81,11 +81,16 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 		Routes:    []Route{},
 		Upstreams: []Upstream{},
 		SSLs: []SSL{{
-			// One certificate carries the two public hostnames (section 03).
-			ID:   "public-hostnames",
-			SNIs: []string{in.Installation.ApplicationHostname, in.Installation.AuthenticationHostname},
+			// Each public hostname has its own certificate (section 03).
+			ID:   "application-hostname",
+			SNIs: []string{in.Installation.ApplicationHostname},
 			Cert: in.Secrets.ApplicationCertificate,
 			Key:  in.Secrets.ApplicationKey,
+		}, {
+			ID:   "authentication-hostname",
+			SNIs: []string{in.Installation.AuthenticationHostname},
+			Cert: in.Secrets.AuthenticationCertificate,
+			Key:  in.Secrets.AuthenticationKey,
 		}, {
 			// Edge's own certificate carries the name edge and serves the internal listener (section 07).
 			ID:   string(EdgeSlug),

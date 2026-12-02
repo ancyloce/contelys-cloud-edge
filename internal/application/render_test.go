@@ -84,6 +84,17 @@ func anonymous(paths []string, methods ...string) application.FragmentRoute {
 	return application.FragmentRoute{Paths: paths, Methods: methods, Auth: application.AuthAnonymous}
 }
 
+// webSocket is a WebSocket route of a fragment for GET on path. It needs an authenticated caller,
+// as every WebSocket route does (section 04), so its installation needs Identity.
+func webSocket(path string) application.FragmentRoute {
+	return application.FragmentRoute{Paths: []string{path}, Methods: []string{"GET"}, Auth: application.AuthRequired, Traffic: application.TrafficWebSocket}
+}
+
+// withIdentity adds an instance of Identity, which every route with auth: required calls.
+func withIdentity(in *application.Inputs) {
+	in.Instances[application.IdentitySlug] = []application.Instance{{Address: "10.0.3.1", Port: 8443, Weight: 1}}
+}
+
 // withFragment adds the fragment of another deployable, with an instance and, unless contract is
 // nil, its OpenAPI contract. Fragments stay sorted by slug, as the source hands them over.
 func withFragment(in *application.Inputs, slug application.Slug, contract []string, routes ...application.FragmentRoute) {
@@ -218,19 +229,21 @@ func TestTheRulesAdmitWhatSection03Allows(t *testing.T) {
 			in.Fragments[0].Routes[0].Paths = []string{"/api/v1/projects", "/api/v1/projects/*"}
 		}},
 		{"an authenticated route in an installation with Identity", func(in *application.Inputs) {
-			in.Instances["identity"] = []application.Instance{{Address: "10.0.3.1", Port: 8443, Weight: 1}}
+			withIdentity(in)
 			in.Fragments[0].Routes[0].Auth = application.AuthRequired
 		}},
 		{"a route without auth, which defaults to required, in an installation with Identity", func(in *application.Inputs) {
-			in.Instances["identity"] = []application.Instance{{Address: "10.0.3.1", Port: 8443, Weight: 1}}
+			withIdentity(in)
 			in.Fragments[0].Routes[0].Auth = ""
 		}},
 		{"a WebSocket route", func(in *application.Inputs) {
-			in.Fragments[0].Routes[0].Traffic = application.TrafficWebSocket
+			withIdentity(in)
+			in.Fragments[0].Routes[0] = webSocket("/api/v1/projects")
 		}},
 		{"a prefix over a WebSocket route's path for another method", func(in *application.Inputs) {
+			withIdentity(in)
 			in.Fragments[0].Routes = []application.FragmentRoute{
-				{Paths: []string{"/api/v1/projects/live/members"}, Methods: []string{"GET"}, Auth: application.AuthAnonymous, Traffic: application.TrafficWebSocket},
+				webSocket("/api/v1/projects/live/members"),
 				anonymous([]string{"/api/v1/projects/*"}, "POST"),
 			}
 		}},
@@ -314,8 +327,9 @@ func TestEachRuleRefusesItsFixtureAndNothingIsWritten(t *testing.T) {
 		// Section 04: a handshake from another origin finds no route, so no other route of the fragment
 		// may take it in the WebSocket route's place.
 		{"a prefix over a WebSocket route's path for the same method", func(in *application.Inputs) {
+			withIdentity(in)
 			in.Fragments[0].Routes = []application.FragmentRoute{
-				{Paths: []string{"/api/v1/projects/live/members"}, Methods: []string{"GET"}, Auth: application.AuthAnonymous, Traffic: application.TrafficWebSocket},
+				webSocket("/api/v1/projects/live/members"),
 				anonymous([]string{"/api/v1/projects/*"}, "POST", "GET"),
 			}
 		}, true, "fragment projects: route 2: /api/v1/projects/* covers /api/v1/projects/live/members of route 1, a WebSocket route, for GET"},

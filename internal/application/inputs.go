@@ -85,14 +85,16 @@ type Installation struct {
 }
 
 // Secrets are the contents of the secret files: the certificates and keys that the renderer copies
-// into apisix.yaml, the application hostname's and Edge's own for the internal listener, and the
+// into apisix.yaml, one for each public hostname and Edge's own for the internal listener, and the
 // trust store, which each instance mounts and the trial load hands to its instance.
 type Secrets struct {
-	ApplicationCertificate string
-	ApplicationKey         string
-	EdgeCertificate        string
-	EdgeKey                string
-	TrustStore             string
+	ApplicationCertificate    string
+	ApplicationKey            string
+	AuthenticationCertificate string
+	AuthenticationKey         string
+	EdgeCertificate           string
+	EdgeKey                   string
+	TrustStore                string
 }
 
 // Fragment is the route fragment of one deployable. Its slug is the name of its directory.
