@@ -82,10 +82,16 @@ routes:
 	equal(t, "retries", upstream["retries"], 0)
 }
 
+// withInstances lists more instances in the instances file, beside the others, as YAML.
+func withInstances(t *testing.T, in *fixture.Inputs, instances string) {
+	t.Helper()
+	in.Write(t, "instances.yaml", string(in.Read(t, "instances.yaml"))+instances)
+}
+
 // withIdentity lists two instances of Identity in the instances file, beside the others.
 func withIdentity(t *testing.T, in *fixture.Inputs) {
 	t.Helper()
-	in.Write(t, "instances.yaml", string(in.Read(t, "instances.yaml"))+`
+	withInstances(t, in, `
 identity:
   - {address: 10.0.3.1, port: 8443, weight: 1}
   - {address: 10.0.3.2, port: 8443, weight: 1}
@@ -253,7 +259,7 @@ routes:
 func TestAWebSocketRouteMatchesOnlyTheApplicationOriginAndTakesItsIdleTimeoutFromItsClass(t *testing.T) {
 	in := newInputs(t)
 	withIdentity(t, in)
-	in.Write(t, "instances.yaml", string(in.Read(t, "instances.yaml"))+`
+	withInstances(t, in, `
 collaboration:
   - {address: 10.0.5.1, port: 8443, weight: 1}
 `)
@@ -292,7 +298,7 @@ routes:
 // withKeycloak lists an instance of Keycloak in the instances file, beside the others.
 func withKeycloak(t *testing.T, in *fixture.Inputs) {
 	t.Helper()
-	in.Write(t, "instances.yaml", string(in.Read(t, "instances.yaml"))+`
+	withInstances(t, in, `
 keycloak:
   - {address: 10.0.4.1, port: 8443, weight: 1}
 `)
