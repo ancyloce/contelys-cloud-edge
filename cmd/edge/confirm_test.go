@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -187,8 +188,8 @@ func TestAnInstanceThatDidNotLoadEveryDistributedItemHasNotAppliedIt(t *testing.
 		routes, upstreams []string
 		want              string
 	}{
-		{"a dropped route", r.routes[:1], r.upstreams, "it did not load the routes [" + application.RevisionRouteID + "]"},
-		{"a dropped upstream", r.routes, nil, "it did not load the upstreams [projects]"},
+		{"a dropped route", except(r.routes, application.RevisionRouteID), r.upstreams, "it did not load the routes [" + application.RevisionRouteID + "]"},
+		{"a dropped upstream", r.routes, except(r.upstreams, "projects"), "it did not load the upstreams [projects]"},
 		{"an upstream that was not distributed", r.routes, append(append([]string{}, r.upstreams...), "billing"),
 			"it loaded the upstreams [billing], which the distributed file does not hold"},
 	}
@@ -203,6 +204,11 @@ func TestAnInstanceThatDidNotLoadEveryDistributedItemHasNotAppliedIt(t *testing.
 			}
 		})
 	}
+}
+
+// except is ids without dropped.
+func except(ids []string, dropped string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == dropped })
 }
 
 func TestARevisionThatTheDistributedFileDoesNotCarryExitsWithTwo(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 const (
 	edgeAddress          = "10.0.0.5"
 	externalListenerPort = 9443
+	internalListenerPort = 9444
 )
 
 // newInputs is a complete set of inputs with the instances of two deployables and the contract of
@@ -284,15 +285,49 @@ routes:
 	// Never the wss scheme, whose relay in Lua limits a frame to 65,535 bytes.
 	equal(t, "scheme", file.upstream(t, route["upstream_id"])["scheme"], "https")
 
-	// No other route asks for the upgrade or carries a timeout of its own.
+	// No other route of the external listener asks for the upgrade or carries a timeout of its own.
 	for _, other := range file.items(t, "routes") {
-		if other["id"] == route["id"] {
+		if other["id"] == route["id"] || !strings.HasPrefix(other["id"].(string), "external.") {
 			continue
 		}
 		if other["enable_websocket"] != nil || other["timeout"] != nil {
 			t.Errorf("route %v relays WebSocket connections or carries a timeout", other["id"])
 		}
 	}
+}
+
+// Design section 07, with the values of the defaults file: the upstream of every deployable, the
+// loopback route's to Identity among them, is checked actively on the readiness endpoint of the
+// shared service library and passively on the status 502 alone. Keycloak's upstream is not checked.
+// Every deployable is reached on the internal listener under its slug, within the api class's
+// timeouts.
+func TestDeployablesAreReachedInternallyThroughHealthCheckedUpstreams(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	withKeycloak(t, in)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	checks := map[string]any{
+		"active": map[string]any{
+			"type": "https", "http_path": "/readyz", "timeout": 2, "https_verify_certificate": true,
+			"healthy":   map[string]any{"interval": 2, "http_statuses": []any{200}, "successes": 2},
+			"unhealthy": map[string]any{"interval": 2, "http_failures": 2, "tcp_failures": 2, "timeouts": 2},
+		},
+		"passive": map[string]any{
+			"healthy":   map[string]any{"successes": 0},
+			"unhealthy": map[string]any{"http_statuses": []any{502}, "http_failures": 1, "tcp_failures": 0, "timeouts": 0},
+		},
+	}
+	for _, id := range []string{"authoring", "identity", "loopback.identity", "projects"} {
+		equal(t, "checks of "+id, file.upstream(t, id)["checks"], checks)
+	}
+	equal(t, "checks of keycloak", file.upstream(t, "keycloak")["checks"], nil)
+
+	route := file.routeWithURIs(t, "/projects/*")
+	equal(t, "conditions", route["vars"], []any{[]any{"server_port", "==", internalListenerPort}})
+	equal(t, "methods", route["methods"], nil)
+	equal(t, "timeout", route["timeout"], map[string]any{"connect": 2, "send": 30, "read": 30})
 }
 
 // withKeycloak lists an instance of Keycloak in the instances file, beside the others.
@@ -390,7 +425,11 @@ func TestWithoutIdentityNoLoopbackRouteIsRendered(t *testing.T) {
 			t.Errorf("a loopback route without an instance of Identity: %v", route)
 		}
 	}
-	equal(t, "upstreams", len(file.items(t, "upstreams")), 0)
+	for _, upstream := range file.items(t, "upstreams") {
+		if strings.HasPrefix(upstream["id"].(string), "loopback.") {
+			t.Errorf("a loopback upstream without an instance of Identity: %v", upstream["id"])
+		}
+	}
 }
 
 func TestRoutesOnTheSamePathsWithOtherMethodsGetTheirOwnIds(t *testing.T) {
