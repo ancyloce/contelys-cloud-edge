@@ -491,7 +491,7 @@ func TestARevisionThatIsNotACommitExitsWithTwoAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestApisixYamlCarriesTheApplicationCertificateAndEndsWithTheMarker(t *testing.T) {
+func TestApisixYamlCarriesACertificateForEachPublicHostnameAndEndsWithTheMarker(t *testing.T) {
 	in := newInputs(t)
 	in.Fragment(t, "projects", `
 routes:
@@ -505,17 +505,20 @@ routes:
 		t.Errorf("apisix.yaml does not end with the #END marker: %q", content[max(0, len(content)-40):])
 	}
 	ssls := out.apisix(t, edgeAddress).items(t, "ssls")
-	if len(ssls) != 2 {
-		t.Fatalf("got %d certificates, want 2", len(ssls))
+	if len(ssls) != 3 {
+		t.Fatalf("got %d certificates, want 3", len(ssls))
 	}
-	// The one certificate of the public hostnames serves both of them.
-	equal(t, "snis", ssls[0]["snis"], []any{fixture.ApplicationHostname, fixture.AuthenticationHostname})
+	// Each public hostname is served by its own certificate (section 03).
+	equal(t, "snis", ssls[0]["snis"], []any{fixture.ApplicationHostname})
 	equal(t, "cert", ssls[0]["cert"], string(in.Read(t, "secrets/application.crt")))
 	equal(t, "key", ssls[0]["key"], string(in.Read(t, "secrets/application.key")))
+	equal(t, "snis", ssls[1]["snis"], []any{fixture.AuthenticationHostname})
+	equal(t, "cert", ssls[1]["cert"], string(in.Read(t, "secrets/authentication.crt")))
+	equal(t, "key", ssls[1]["key"], string(in.Read(t, "secrets/authentication.key")))
 	// Edge's own certificate, which carries the name edge, serves the internal listener (section 07).
-	equal(t, "snis", ssls[1]["snis"], []any{"edge"})
-	equal(t, "cert", ssls[1]["cert"], string(in.Read(t, "secrets/edge.crt")))
-	equal(t, "key", ssls[1]["key"], string(in.Read(t, "secrets/edge.key")))
+	equal(t, "snis", ssls[2]["snis"], []any{"edge"})
+	equal(t, "cert", ssls[2]["cert"], string(in.Read(t, "secrets/edge.crt")))
+	equal(t, "key", ssls[2]["key"], string(in.Read(t, "secrets/edge.key")))
 }
 
 func TestConfigYamlRunsFileDrivenModeWithTheListenersOfTheDesign(t *testing.T) {
@@ -618,15 +621,21 @@ func TestATrialLoadThatCannotRunExitsWithTwoAndWritesNothing(t *testing.T) {
 	}
 }
 
-// The installation file reaches the rendered apisix.yaml through the application hostname.
+// The installation file reaches the rendered apisix.yaml through the application hostname. Its
+// certificate names that hostname, so that the rendering gets as far as the rendered file.
 func TestAReferenceToAnEnvironmentVariableInARenderedFileExitsWithTwoAndWritesNothing(t *testing.T) {
-	in := newInputs(t)
+	const hostname = "app${{HOST}}.example.test"
+	ca := fixture.NewAuthority(t)
+	in := newInputsFrom(t, ca)
 	in.Write(t, "installation.yaml", `
-application_hostname: app${{HOST}}.example.test
+application_hostname: `+hostname+`
 authentication_hostname: auth.example.test
 load_balancer_addresses: []
 collector_addresses: []
 `)
+	certificate, key, _ := ca.Issue(t, hostname)
+	in.Write(t, "secrets/application.crt", string(certificate))
+	in.Write(t, "secrets/application.key", string(key))
 
 	code, stderr, out := render(t, in)
 
