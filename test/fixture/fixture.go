@@ -129,8 +129,8 @@ type Inputs struct {
 
 // NewInputs writes a complete set of inputs into a temporary directory: an instances file with one
 // Edge instance at edgeAddress, an installation file without load-balancer addresses, empty
-// directories of fragments and of contracts, the certificate of the two public hostnames, Edge's
-// own certificate for the name edge, and the trust store, all from ca.
+// directories of fragments and of contracts, a certificate for each of the two public hostnames,
+// Edge's own certificate for the name edge, and the trust store, all from ca.
 func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	t.Helper()
 	in := &Inputs{Dir: t.TempDir()}
@@ -141,9 +141,12 @@ func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 			t.Fatal(err)
 		}
 	}
-	certificate, key, _ := ca.Issue(t, ApplicationHostname, AuthenticationHostname)
+	certificate, key, _ := ca.Issue(t, ApplicationHostname)
 	in.Write(t, filepath.Join("secrets", infrastructure.ApplicationCertificateFile), string(certificate))
 	in.Write(t, filepath.Join("secrets", infrastructure.ApplicationKeyFile), string(key))
+	certificate, key, _ = ca.Issue(t, AuthenticationHostname)
+	in.Write(t, filepath.Join("secrets", infrastructure.AuthenticationCertificateFile), string(certificate))
+	in.Write(t, filepath.Join("secrets", infrastructure.AuthenticationKeyFile), string(key))
 	certificate, key, _ = ca.Issue(t, string(application.EdgeSlug))
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeCertificateFile), string(certificate))
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeKeyFile), string(key))
