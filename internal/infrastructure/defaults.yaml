@@ -52,12 +52,12 @@ instance:
     container_stop_timeout_s: 125
     ansible_wait_s: 125
 
-# The health checks of every deployable's upstream (section 07). The active check calls the readiness
-# endpoint of the shared service library (package health of libs/service) on each instance over
-# TLS. Its timeout lies above the library's deadline of 1 s on each of its own checks, so that a
-# check that the library gives up on still reaches Edge as an answer. The passive check takes an
-# instance out at the first 502, the answer of a failed connection, and only the active check brings
-# it back.
+# The health checks of every deployable's upstream (section 07). The active check calls the
+# readiness endpoint of the shared service library (package health of libs/service) on each
+# instance over TLS. Its timeout lies above the library's deadline of 1 s on each of its own
+# checks, so that a check that the library gives up on still reaches Edge as an answer. The passive
+# check takes an instance out at the first 502, the answer of a failed connection, and only the
+# active check brings it back.
 health_checks:
   readiness_path: /readyz
   active:
