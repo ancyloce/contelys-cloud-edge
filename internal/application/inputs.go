@@ -76,6 +76,9 @@ type Instance struct {
 	Weight  int    `yaml:"weight"`
 }
 
+// serves reports whether the instance receives calls: its weight is 1, while 0 drains it.
+func (i Instance) serves() bool { return i.Weight == 1 }
+
 // Installation holds the values of the installation as a whole, in the form that section 03 of the
 // design gives the installation file. The authentication hostname and the collectors' addresses are
 // rendered from tickets 11 and 19 on, and are checked from the start.
@@ -144,13 +147,39 @@ const (
 // Defaults holds the values of the defaults file that the renderer uses so far. The file holds
 // more, which later parts of the renderer read.
 type Defaults struct {
-	Identity                IdentityDefaults `yaml:"identity"`
-	Keycloak                KeycloakDefaults `yaml:"keycloak"`
-	Listeners               Listeners        `yaml:"listeners"`
-	HTTPSPort               int              `yaml:"https_port"`
-	Instance                InstanceDefaults `yaml:"instance"`
-	StrictTransportSecurity string           `yaml:"strict_transport_security"`
-	TrafficClasses          TrafficClasses   `yaml:"traffic_classes"`
+	Identity                IdentityDefaults    `yaml:"identity"`
+	Keycloak                KeycloakDefaults    `yaml:"keycloak"`
+	Listeners               Listeners           `yaml:"listeners"`
+	HTTPSPort               int                 `yaml:"https_port"`
+	Instance                InstanceDefaults    `yaml:"instance"`
+	StrictTransportSecurity string              `yaml:"strict_transport_security"`
+	TrafficClasses          TrafficClasses      `yaml:"traffic_classes"`
+	HealthChecks            HealthCheckDefaults `yaml:"health_checks"`
+}
+
+// HealthCheckDefaults are the values of the health checks of every deployable's upstream (section
+// 07): the readiness endpoint of the shared service library, which the active check calls, and the
+// counts of both checks.
+type HealthCheckDefaults struct {
+	ReadinessPath string               `yaml:"readiness_path"`
+	Active        ActiveCheckDefaults  `yaml:"active"`
+	Passive       PassiveCheckDefaults `yaml:"passive"`
+}
+
+// ActiveCheckDefaults are the values of the active check: how long it waits for an answer, how
+// often it calls each instance, and how many answers in a row make an instance healthy or
+// unhealthy. Failures counts failed answers, failed connections and timeouts alike.
+type ActiveCheckDefaults struct {
+	TimeoutS  Seconds `yaml:"timeout_s"`
+	IntervalS Seconds `yaml:"interval_s"`
+	Successes int     `yaml:"successes"`
+	Failures  int     `yaml:"failures"`
+}
+
+// PassiveCheckDefaults are the values of the passive check: how many answers with the status 502
+// make an instance unhealthy.
+type PassiveCheckDefaults struct {
+	BadGateways int `yaml:"bad_gateways"`
 }
 
 // IdentityDefaults are the values of Identity's contract that Edge depends on. They are provisional
@@ -172,7 +201,14 @@ type KeycloakDefaults struct {
 // TrafficClasses hold the values of the traffic classes that the renderer uses so far (section 05).
 type TrafficClasses struct {
 	Authentication AuthenticationClass `yaml:"authentication"`
+	API            APIClass            `yaml:"api"`
 	WebSocket      WebSocketClass      `yaml:"websocket"`
+}
+
+// APIClass holds the timeouts of an API call toward its upstream, which bound every call between
+// deployables on the internal listener (section 07). Longer work is a job.
+type APIClass struct {
+	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
 }
 
 // WebSocketClass holds the timeouts of a WebSocket route: the wait for the upstream's connection,

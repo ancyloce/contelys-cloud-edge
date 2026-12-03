@@ -64,13 +64,14 @@ var withABody = [][]any{
 	{"status", "~=", http.StatusNotModified},
 }
 
-// loopbackUpstream renders the upstream of the loopback route: Identity's instances, to which Edge
-// presents its own certificate, the workload identity that Identity accepts the call from. Its
-// timeouts come from the authentication traffic class and lie above forward-auth's, so that
-// forward-auth gives up first and a slow Identity gives 503 and never 504.
+// loopbackUpstream renders the upstream of the loopback route: Identity's instances, health-checked
+// like those of Identity's own upstream, to which Edge presents its own certificate, the workload
+// identity that Identity accepts the call from. Its timeouts come from the authentication traffic
+// class and lie above forward-auth's, so that forward-auth gives up first and a slow Identity gives
+// 503 and never 504.
 func loopbackUpstream(in Inputs, instances []Instance) Upstream {
 	loopback := in.Defaults.TrafficClasses.Authentication.LoopbackTimeoutsMS
-	rendered := upstream(IdentitySlug, instances)
+	rendered := deployableUpstream(in, IdentitySlug, instances)
 	rendered.ID = loopbackUpstreamID
 	rendered.Name = loopbackUpstreamID
 	rendered.TLS.ClientCert = in.Secrets.EdgeCertificate

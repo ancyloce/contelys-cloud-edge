@@ -18,6 +18,11 @@ func check(in Inputs) error {
 		if !slug.valid() {
 			return fmt.Errorf("the instances file: %q is not a slug", slug)
 		}
+		// Every slug of the file lists an instance: the renderer writes a file for each of Edge's
+		// own, and every other slug gets an upstream, which APISIX drops without an instance.
+		if len(in.Instances[slug]) == 0 {
+			return fmt.Errorf("the instances file: %s lists no instance", slug)
+		}
 		for i, instance := range in.Instances[slug] {
 			switch {
 			case instance.Address == "":
@@ -27,6 +32,12 @@ func check(in Inputs) error {
 			case instance.Weight != 0 && instance.Weight != 1:
 				return fmt.Errorf("the instances file: %s, instance %d: the weight is 1 to serve or 0 to drain, not %d", slug, i+1, instance.Weight)
 			}
+		}
+		// A weight of 0 takes an instance out only while another instance of its upstream serves:
+		// where every weight is 0, APISIX still sends every call to the instances (section 07).
+		// Edge's own instances make no upstream: the load balancer drains them.
+		if slug != EdgeSlug && !slices.ContainsFunc(in.Instances[slug], Instance.serves) {
+			return fmt.Errorf("the instances file: %s: no instance serves, and the last one may not drain", slug)
 		}
 	}
 	if len(in.Instances[EdgeSlug]) == 0 {

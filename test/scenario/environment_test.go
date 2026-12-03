@@ -11,6 +11,7 @@ package scenario
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,7 +102,87 @@ type stub struct {
 	// echoes makes the stub a WebSocket echo upstream: it upgrades a handshake that it admits and
 	// sends every frame back.
 	echoes bool
+	// readiness is the path of the readiness endpoint, which Edge's active health check calls. The
+	// stub answers it apart from its record, ready unless notReady holds, and keeps the calls in
+	// probes, so that a scenario counts its own calls alone.
+	readiness string
+	notReady  atomic.Bool
+	probes    recorder
+	// fault is how the stub fails each call that it records: answersCalls unless a scenario sets
+	// another.
+	fault atomicOf[stubFault]
+	// drained gives the stub the weight 0 in the instances file, which a deployable's role writes
+	// to drain an instance (section 07).
+	drained bool
+	// delay holds every call that long before the stub answers it, so that calls are in flight
+	// when the stub stops.
+	delay atomicOf[time.Duration]
+	// config is the TLS configuration of the stub's server, which serves again after a restart.
+	config *tls.Config
+	server *http.Server
 }
+
+// stubFault is how a stub fails a call that it recorded, as an instance can.
+type stubFault int64
+
+const (
+	// answersCalls answers the call.
+	answersCalls stubFault = iota
+	// dropsCalls closes the connection of the call without answering, so that Edge answers
+	// the call 502.
+	dropsCalls
+	// relaysFailures answers the call 502 itself, as an instance does that relays a failed
+	// call of its own.
+	relaysFailures
+)
+
+// atomicOf holds a value that the stub's handlers read while a scenario sets it.
+type atomicOf[T ~int64] struct{ value atomic.Int64 }
+
+// Load returns the value.
+func (a *atomicOf[T]) Load() T { return T(a.value.Load()) }
+
+// Store sets the value.
+func (a *atomicOf[T]) Store(value T) { a.value.Store(int64(value)) }
+
+// stop stops the stub's server and closes its connections, as an instance that stops does: a
+// connection to its port is then refused.
+func (s *stub) stop() {
+	s.server.Close()
+}
+
+// shutDown stops the stub as the shared service library stops an instance on SIGTERM: it accepts
+// no more connections, closes the idle ones and answers the calls in flight, for at most
+// libraryShutdownBound.
+func (s *stub) shutDown(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), libraryShutdownBound)
+	defer cancel()
+	if err := s.server.Shutdown(ctx); err != nil {
+		t.Fatalf("the instance at port %d did not stop in time: %v", s.port, err)
+	}
+}
+
+// libraryShutdownBound is how long an instance built from the shared service library's template
+// answers its calls in flight after SIGTERM before it stops (design section 07).
+const libraryShutdownBound = 10 * time.Second
+
+// restart serves the stub again on its port after a stop, as an instance does that starts again.
+func (s *stub) restart(t *testing.T) {
+	t.Helper()
+	_, s.server = serveOn(t, s.config, s.port, s.answer)
+}
+
+// weight is the stub's weight in the instances file: 0 while it drains, and 1 to serve.
+func (s *stub) weight() int {
+	if s.drained {
+		return 0
+	}
+	return 1
+}
+
+// probed reports whether the stub received a call of its readiness endpoint.
+func (s *stub) probed() bool { return len(s.probes.recorded()) > 0 }
 
 // reachedAt is the port at which Edge reaches the stub: its proxy's, when it has one.
 func (s *stub) reachedAt() int {
@@ -149,6 +231,18 @@ type recordedRequest struct {
 	serverName string
 }
 
+// lines cuts the recorded bytes into the request line, the header lines in their order, and the
+// body.
+func (r recordedRequest) lines(t *testing.T) (string, []string, string) {
+	t.Helper()
+	head, body, found := strings.Cut(string(r.raw), "\r\n\r\n")
+	if !found {
+		t.Fatalf("the recorded request has no end of its header: %q", r.raw)
+	}
+	lines := strings.Split(head, "\r\n")
+	return lines[0], lines[1:], body
+}
+
 // parsed reads the recorded bytes back as a request.
 func (r recordedRequest) parsed(t *testing.T) *http.Request {
 	t.Helper()
@@ -180,11 +274,14 @@ func startEchoStub(t *testing.T, ca *fixture.Authority, slug application.Slug, i
 	return serveStub(t, ca, string(slug), &stub{slug: slug, identity: identity, echoes: true})
 }
 
-// serveStub starts the server of a stub, with a certificate for certificateName.
+// serveStub starts the server of a stub, with a certificate for certificateName, from ca. Its
+// readiness endpoint has the path of the defaults file, which the active health check calls.
 func serveStub(t *testing.T, ca *fixture.Authority, certificateName string, s *stub) *stub {
 	t.Helper()
 	_, _, pair := ca.Issue(t, certificateName)
-	s.port = serve(t, &tls.Config{Certificates: []tls.Certificate{pair}}, s.answer)
+	s.readiness = defaults(t).HealthChecks.ReadinessPath
+	s.config = &tls.Config{Certificates: []tls.Certificate{pair}}
+	s.port, s.server = serveOn(t, s.config, 0, s.answer)
 	return s
 }
 
@@ -192,7 +289,14 @@ func serveStub(t *testing.T, ca *fixture.Authority, certificateName string, s *s
 // its port, which the container reaches through the host gateway.
 func serve(t *testing.T, config *tls.Config, handler http.HandlerFunc) int {
 	t.Helper()
-	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	port, _ := serveOn(t, config, 0, handler)
+	return port
+}
+
+// serveOn is serve on port, or on any free port for 0, that also returns the server.
+func serveOn(t *testing.T, config *tls.Config, port int, handler http.HandlerFunc) (int, *http.Server) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "0.0.0.0:"+strconv.Itoa(port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,13 +309,34 @@ func serve(t *testing.T, config *tls.Config, handler http.HandlerFunc) int {
 	}
 	go server.Serve(&recordingListener{Listener: listener, config: config})
 	t.Cleanup(func() { server.Close() })
-	return listener.Addr().(*net.TCPAddr).Port
+	return listener.Addr().(*net.TCPAddr).Port, server
 }
 
 type connectionKey struct{}
 
 func (s *stub) answer(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == s.readiness {
+		s.probes.record(r)
+		if s.notReady.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	s.record(r)
+	time.Sleep(s.delay.Load())
+	switch s.fault.Load() {
+	case dropsCalls:
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+		return
+	case relaysFailures:
+		w.Header().Set(stubHeader, string(s.slug))
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	if s.identity != nil && !s.identity.issued(r.Header.Get("Authorization")) {
 		w.WriteHeader(stubRefusal)
 		return
@@ -293,6 +418,11 @@ type setup struct {
 	// addresses of the Edge instances, edgeAddress alone unless set.
 	revision string
 	edges    []string
+	// stubsAt is the address of every stub in the instances file, hostGateway unless set, such as
+	// the gateway's IP address.
+	stubsAt string
+	// edgeIssuer, when set, issues Edge's own certificate for the name edge in the place of ca.
+	edgeIssuer *fixture.Authority
 }
 
 // render writes the inputs and renders them with the edge command, whose trial load starts the
@@ -313,12 +443,18 @@ func (s setup) render(t *testing.T) string {
 func (s setup) renderInto(t *testing.T, out string) (string, error) {
 	t.Helper()
 	in := fixture.NewInputs(t, s.ca, edgeAddress)
+	if s.edgeIssuer != nil {
+		certificate, key, _ := s.edgeIssuer.Issue(t, string(application.EdgeSlug))
+		in.Write(t, filepath.Join("secrets", infrastructure.EdgeCertificateFile), string(certificate))
+		in.Write(t, filepath.Join("secrets", infrastructure.EdgeKeyFile), string(key))
+	}
 	instances := application.Instances{}
 	for _, address := range s.edgeAddresses() {
 		instances[application.EdgeSlug] = append(instances[application.EdgeSlug], application.Instance{Address: address, Port: 9444, Weight: 1})
 	}
+	// Two stubs of one deployable are two instances of it.
 	for _, stub := range s.stubs {
-		instances[stub.slug] = []application.Instance{{Address: hostGateway, Port: stub.reachedAt(), Weight: 1}}
+		instances[stub.slug] = append(instances[stub.slug], application.Instance{Address: cmp.Or(s.stubsAt, hostGateway), Port: stub.reachedAt(), Weight: stub.weight()})
 	}
 	if s.identityPort != 0 {
 		instances[application.IdentitySlug] = []application.Instance{{Address: hostGateway, Port: s.identityPort, Weight: 1}}
@@ -335,9 +471,7 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 		}
 	}
 	args := in.Args(out)
-	if s.revision != "" {
-		args[slices.Index(args, "--revision")+1] = s.revision
-	}
+	args[slices.Index(args, "--revision")+1] = s.renderedRevision()
 	output, err := exec.Command(edgeCommand, args...).CombinedOutput()
 	return string(output), err
 }
@@ -364,6 +498,19 @@ func (s setup) apply(t *testing.T, out string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// applied applies the rendering into out and waits until Edge confirms its revision.
+func (s setup) applied(t *testing.T, edge *edge, out string) {
+	t.Helper()
+	s.apply(t, out)
+	edge.confirmed(t, out, edgeAddress, s.renderedRevision())
+}
+
+// renderedRevision is the revision that the rendering writes: the scenario's own, or else the
+// fixture's.
+func (s setup) renderedRevision() string {
+	return cmp.Or(s.revision, fixture.Revision)
 }
 
 // contractPaths are the path templates of a contract that holds every path of a fragment.
@@ -507,19 +654,34 @@ func (e *edge) logs(t *testing.T) string {
 // from version 5.19 on.
 func (e *edge) peakMemory(t *testing.T) int {
 	t.Helper()
-	code, reader, err := e.container.Exec(context.Background(), []string{"cat", "/sys/fs/cgroup/memory.peak"}, tcexec.Multiplexed())
+	code, output := e.runInContainer(t, "cat", "/sys/fs/cgroup/memory.peak")
+	peak, err := strconv.Atoi(strings.TrimSpace(output))
+	if code != 0 || err != nil {
+		t.Fatalf("the container's control group reports no peak of its memory: exit code %d: %s", code, output)
+	}
+	return peak
+}
+
+// runInContainerTimeout bounds how long a scenario waits for a command in an instance's container.
+// The commands are short reads, such as getent and cat, so it leaves room for a busy Docker host.
+const runInContainerTimeout = 10 * time.Second
+
+// runInContainer runs command in the instance's container, waits for it at most
+// runInContainerTimeout, and returns its exit code and its output. At the deadline the scenario
+// fails, while Docker lets the command run on.
+func (e *edge) runInContainer(t *testing.T, command ...string) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), runInContainerTimeout)
+	defer cancel()
+	code, reader, err := e.container.Exec(ctx, command, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v in the container: %v", command, err)
 	}
 	output, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peak, err := strconv.Atoi(strings.TrimSpace(string(output)))
-	if code != 0 || err != nil {
-		t.Fatalf("the container's control group reports no peak of its memory: exit code %d: %s", code, output)
-	}
-	return peak
+	return code, string(output)
 }
 
 // defaults are the values of the defaults file, which a scenario measures Edge against.
@@ -610,27 +772,110 @@ func (e *edge) doOn(t *testing.T, hostname, listener, method, path string, heade
 // hostname as Host unless a header line does.
 func (e *edge) rawGet(t *testing.T, listener, target string, headerLines ...string) *http.Response {
 	t.Helper()
-	conn, err := tls.Dial("tcp", e.address(t, listener), &tls.Config{RootCAs: e.ca.Pool(), ServerName: fixture.ApplicationHostname})
+	return e.raw(t, listener, fixture.ApplicationHostname, http.MethodGet, target, "", headerLines...)
+}
+
+// internalCall sends a call to the internal listener as a deployable does, over TLS that verifies
+// Edge's certificate for the name edge, with the request target and header lines written exactly as
+// given, and returns the answer.
+func (e *edge) internalCall(t *testing.T, method, target, body string, headerLines ...string) *http.Response {
+	t.Helper()
+	return e.raw(t, internalListener, string(application.EdgeSlug), method, target, body, headerLines...)
+}
+
+// raw sends a request over TLS that verifies Edge's certificate for serverName, on a connection of
+// its own, with the request target and header lines written exactly as given and the body, and
+// returns the answer.
+func (e *edge) raw(t *testing.T, listener, serverName, method, target, body string, headerLines ...string) *http.Response {
+	t.Helper()
+	conn, err := dialTLS(e.address(t, listener), &tls.Config{RootCAs: e.ca.Pool(), ServerName: serverName})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return exchange(t, conn, serverName, method, target, body, headerLines...)
+}
+
+// getBehindProxyHeader sends a GET for the application hostname to the external listener on a
+// connection that starts with a PROXY protocol header naming destinationPort, as a load balancer's
+// does, and returns the answer.
+func (e *edge) getBehindProxyHeader(t *testing.T, destinationPort int, target string) *http.Response {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", e.address(t, externalListener), exchangeTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, proxyLine(destinationPort)); err != nil {
+		t.Fatal(err)
+	}
+	secured := tls.Client(conn, &tls.Config{RootCAs: e.ca.Pool(), ServerName: fixture.ApplicationHostname})
+	return exchange(t, secured, fixture.ApplicationHostname, http.MethodGet, target, "")
+}
+
+// proxyLine is the PROXY protocol header of a client connection that a load balancer passes on to
+// destinationPort.
+func proxyLine(destinationPort int) string {
+	return "PROXY TCP4 198.51.100.7 192.0.2.20 40000 " + strconv.Itoa(destinationPort) + "\r\n"
+}
+
+// dialTLS opens a connection of its own to address and completes its TLS handshake within
+// exchangeTimeout.
+func dialTLS(address string, config *tls.Config) (*tls.Conn, error) {
+	return tls.DialWithDialer(&net.Dialer{Timeout: exchangeTimeout}, "tcp", address, config)
+}
+
+// exchangeTimeout bounds each step of a request on a connection of its own: the connection with
+// its TLS handshake, and the request with its answer.
+const exchangeTimeout = 10 * time.Second
+
+// exchange writes a request on conn, which it closes when the test ends, with the request target
+// and header lines written exactly as given and the body, and returns the answer. It names host as
+// Host, and writes the body's Content-Length, unless a header line names one.
+func exchange(t *testing.T, conn net.Conn, host, method, target, body string, headerLines ...string) *http.Response {
+	t.Helper()
 	t.Cleanup(func() { conn.Close() })
-	request := "GET " + target + " HTTP/1.1\r\nConnection: close\r\n"
-	if !slices.ContainsFunc(headerLines, func(line string) bool { return strings.HasPrefix(line, "Host:") }) {
-		request += "Host: " + fixture.ApplicationHostname + "\r\n"
+	if err := conn.SetDeadline(time.Now().Add(exchangeTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	names := func(name string) bool {
+		return slices.ContainsFunc(headerLines, func(line string) bool { return strings.HasPrefix(line, name+":") })
+	}
+	request := method + " " + target + " HTTP/1.1\r\nConnection: close\r\n"
+	if !names("Host") {
+		request += "Host: " + host + "\r\n"
+	}
+	if body != "" && !names("Content-Length") {
+		request += "Content-Length: " + strconv.Itoa(len(body)) + "\r\n"
 	}
 	for _, line := range headerLines {
 		request += line + "\r\n"
 	}
-	if _, err := io.WriteString(conn, request+"\r\n"); err != nil {
+	if _, err := io.WriteString(conn, request+"\r\n"+body); err != nil {
 		t.Fatal(err)
 	}
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
-		t.Fatalf("GET %s on %s: %v", target, listener, err)
+		t.Fatalf("%s %s: %v", method, target, err)
 	}
 	t.Cleanup(func() { response.Body.Close() })
 	return response
+}
+
+// refusedByEdge reports whether Edge answered a request itself with 404, as it does when no route
+// matches, without a stub's answer.
+func refusedByEdge(response *http.Response) bool {
+	return response.StatusCode == http.StatusNotFound && response.Header.Get(stubHeader) == ""
+}
+
+// hostGatewayIP is the IP address at which the instance reaches this test process, the address of
+// the host gateway, as its container resolves it.
+func (e *edge) hostGatewayIP(t *testing.T) string {
+	t.Helper()
+	code, output := e.runInContainer(t, "getent", "ahostsv4", hostGateway)
+	fields := strings.Fields(output)
+	if code != 0 || len(fields) == 0 || net.ParseIP(fields[0]) == nil {
+		t.Fatalf("the container resolves no address for %s: exit code %d: %s", hostGateway, code, output)
+	}
+	return fields[0]
 }
 
 // control sends a request to the control listener, as the VM's probe does.
@@ -724,16 +969,31 @@ func (e *edge) confirmed(t *testing.T, out, address, revision string) {
 // carries, as a deployable or the confirmation does.
 func (e *edge) internalGet(t *testing.T, path string) *http.Response {
 	t.Helper()
-	address := e.address(t, internalListener)
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: e.ca.Pool(), ServerName: string(application.EdgeSlug)},
-	}}
-	response, err := client.Get("https://" + address + path)
+	response, err := e.internalClient(keptConnections).Get("https://" + e.address(t, internalListener) + path)
 	if err != nil {
 		t.Fatalf("GET %s on the internal listener: %v", path, err)
 	}
 	t.Cleanup(func() { response.Body.Close() })
 	return response
+}
+
+// connectionUse is how a client of the internal listener uses its connections to Edge.
+type connectionUse int
+
+const (
+	// keptConnections keeps each connection for the calls that follow.
+	keptConnections connectionUse = iota
+	// aConnectionPerCall opens a connection for each call.
+	aConnectionPerCall
+)
+
+// internalClient is a client of the internal listener that verifies Edge's certificate for the name
+// edge, as a deployable's client does, and uses its connections to Edge as use says.
+func (e *edge) internalClient(use connectionUse) *http.Client {
+	return &http.Client{Timeout: exchangeTimeout, Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: e.ca.Pool(), ServerName: string(application.EdgeSlug)},
+		DisableKeepAlives: use == aConnectionPerCall,
+	}}
 }
 
 // started is when the container last started, and how often Docker restarted it.

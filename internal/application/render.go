@@ -100,14 +100,18 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 		}},
 	}
 	for _, fragment := range in.Fragments {
-		instances := in.Instances[fragment.Slug]
-		if len(instances) == 0 {
+		if len(in.Instances[fragment.Slug]) == 0 {
 			return ApisixFile{}, &Refusal{Fragment: fragment.Slug, Rule: "the instances file lists no instance of this deployable"}
 		}
 		for _, route := range fragment.Routes {
 			file.Routes = append(file.Routes, externalRoute(in, fragment.Slug, route))
 		}
-		file.Upstreams = append(file.Upstreams, upstream(fragment.Slug, instances))
+	}
+	// Every deployable has one upstream, which its external routes and its internal route share,
+	// whether it ships a fragment or not (section 07).
+	deployed := deployables(in.Instances)
+	for _, slug := range deployed {
+		file.Upstreams = append(file.Upstreams, deployableUpstream(in, slug, in.Instances[slug]))
 	}
 	if keycloak := in.Instances[KeycloakSlug]; len(keycloak) > 0 {
 		file.Routes = append(file.Routes, keycloakRoutes(in)...)
@@ -116,6 +120,9 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 	if identity := in.Instances[IdentitySlug]; len(identity) > 0 {
 		file.Routes = append(file.Routes, loopbackRoute(in))
 		file.Upstreams = append(file.Upstreams, loopbackUpstream(in, identity))
+	}
+	for _, slug := range deployed {
+		file.Routes = append(file.Routes, internalRoute(in, slug))
 	}
 	revision, err := revisionRoute(in)
 	if err != nil {
@@ -202,9 +209,14 @@ func externalRouteID(slug Slug, paths, methods []string) string {
 }
 
 // routeName is a route's name: the slug, the methods and the paths, so that two routes on the same
-// paths keep their metrics apart, because metric labels use the name.
+// paths keep their metrics apart, because metric labels use the name. A route that answers every
+// method, as an internal route does, names none.
 func routeName(slug Slug, paths, methods []string) string {
-	return string(slug) + " " + strings.Join(methods, ",") + " " + strings.Join(paths, " ")
+	words := []string{string(slug)}
+	if len(methods) > 0 {
+		words = append(words, strings.Join(methods, ","))
+	}
+	return strings.Join(append(words, paths...), " ")
 }
 
 // onListener is the condition that binds a route to one listener. A route without it answers on
@@ -215,11 +227,10 @@ func onListener(port int) [][]any {
 
 // outsideTheReservedPrefixes keeps Authoring's remainder off the paths that design section 03 leaves
 // to Edge: an unclaimed path under /api/, and every path under /internal in any case, as underAPI and
-// underInternal tell them apart. Such a request finds no route, and Edge answers 404. APISIX matches
-// the conditions against the decoded and normalized path, as its router does.
+// underInternal tell them apart. Such a request finds no route, and Edge answers 404.
 var outsideTheReservedPrefixes = [][]any{
-	{"uri", "!", "~~", "^/api(/|$)"},
-	{"uri", "!", "~*", "^/internal(/|$)"},
+	{"uri", "!", "~~", pathAndUnder("/api")},
+	{"uri", "!", "~*", pathAndUnder("/internal")},
 }
 
 // routeID derives a route's id from its listener, the deployable's slug, its paths and its methods,
