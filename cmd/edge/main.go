@@ -1,5 +1,5 @@
-// Command edge renders Edge's configuration and confirms what an instance applied (Edge ADR 0002 and
-// Edge ADR 0005):
+// Command edge renders Edge's configuration and confirms what an instance applied (Edge ADR 0002
+// and Edge ADR 0005):
 //
 //	edge render --instances <file> --installation <file> --fragments <dir> --contracts <dir>
 //	  --secrets <dir> --revision <commit> --image <reference> --out <dir>
@@ -20,7 +20,8 @@ import (
 // confirmation is how edge confirm reads an instance. Every answer over one polling interval of
 // APISIX, one second, and the tenth of a second in which a worker process applies a changed file,
 // must carry the distributed revision and digest; the answer is read every tenth of a second, each
-// time on a connection of its own; and the instance counts as not applied after a minute (section 03).
+// time on a connection of its own; and the instance counts as not applied after a minute (section
+// 03).
 var confirmation = application.Timing{Interval: time.Second + 100*time.Millisecond, Every: 100 * time.Millisecond, Timeout: time.Minute}
 
 func main() {
@@ -28,9 +29,9 @@ func main() {
 }
 
 // run is the composition root: it hands the file-based infrastructure, the trial load and the
-// instance's listeners to the use cases and starts the command line. The command's own tests hand it
-// a trial load of their own, because the real one starts a container, which the scenarios exercise,
-// and a shorter timing.
+// instance's listeners to the use cases and starts the command line. The command's own tests hand
+// it a trial load of their own, because the real one starts a container, which the scenarios
+// exercise, and a shorter timing.
 func run(args []string, stdout, stderr io.Writer, trial application.Trial, timing application.Timing) int {
 	files := infrastructure.Files{}
 	return commands.Run(args, stdout, stderr,

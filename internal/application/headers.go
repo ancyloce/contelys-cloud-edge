@@ -7,12 +7,12 @@ import (
 
 // clearedHeaders are the headers that Edge clears on every request of the external listener, before
 // any plugin runs (section 06). The reserved identity headers come first: a caller could otherwise
-// state an identity, a client address, a path or a method of its own. Authorization and the limit key
-// return on a route that needs an authenticated caller, from Identity's answer alone. The last is the
-// request ID, so that the one that the request-id plugin then sets is Edge's own. APISIX itself
-// clears Forwarded and writes the X-Forwarded-* headers for every caller whose address is not
-// trusted. The list is part of Edge's template: a new header that Edge or Identity sets takes the
-// X-Contelys- prefix and joins it in the same change.
+// state an identity, a client address, a path or a method of its own. Authorization and the limit
+// key return on a route that needs an authenticated caller, from Identity's answer alone. The last
+// is the request ID, so that the one that the request-id plugin then sets is Edge's own. APISIX
+// itself clears Forwarded and writes the X-Forwarded-* headers for every caller whose address is
+// not trusted. The list is part of Edge's template: a new header that Edge or Identity sets takes
+// the X-Contelys- prefix and joins it in the same change.
 func clearedHeaders(identity IdentityDefaults) []string {
 	return []string{
 		"Authorization", identity.LimitKeyHeader,

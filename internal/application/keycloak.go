@@ -10,8 +10,8 @@ import "net/http"
 // ships no route fragment. They are anonymous and belong to the authentication traffic class,
 // whose limits ticket 16 renders. Edge clears the reserved headers on the whole
 // external listener, and Authorization among them, which no published path needs. No route clears
-// the Cookie header here, because Keycloak's pages depend on Keycloak's own cookies, and the session
-// cookie is host-only for the application hostname, so a browser never sends it here.
+// the Cookie header here, because Keycloak's pages depend on Keycloak's own cookies, and the
+// session cookie is host-only for the application hostname, so a browser never sends it here.
 func keycloakRoutes(in Inputs) []Route {
 	realm := "/realms/" + in.Defaults.Keycloak.ApplicationRealm
 	families := []struct{ paths, methods []string }{

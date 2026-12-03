@@ -46,9 +46,9 @@ type RunningInstances interface {
 	Open(ConfirmRequest) (RunningInstance, error)
 }
 
-// Timing is how the confirmation reads an instance: every answer over one polling interval of APISIX
-// must carry the distributed revision and digest, the answer is read again after Every, and the
-// instance counts as not applied once Timeout passes without such an interval.
+// Timing is how the confirmation reads an instance: every answer over one polling interval of
+// APISIX must carry the distributed revision and digest, the answer is read again after Every, and
+// the instance counts as not applied once Timeout passes without such an interval.
 type Timing struct {
 	Interval time.Duration
 	Every    time.Duration
@@ -74,10 +74,10 @@ type Confirmer struct {
 	Timing       Timing
 }
 
-// Confirm returns the answer that the instance applied. Each worker process of an instance applies a
-// changed file on its own, so every answer over one polling interval must carry the revision and the
-// digest of the distributed file. The answers prove that the file was read, and the ids that the
-// control listener reports prove that no item was dropped.
+// Confirm returns the answer that the instance applied. Each worker process of an instance applies
+// a changed file on its own, so every answer over one polling interval must carry the revision and
+// the digest of the distributed file. The answers prove that the file was read, and the ids that
+// the control listener reports prove that no item was dropped.
 func (c Confirmer) Confirm(req ConfirmRequest) (Answer, error) {
 	distributed, err := c.Distribution.ReadDistributed(req)
 	if err != nil {

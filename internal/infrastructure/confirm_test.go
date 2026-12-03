@@ -52,7 +52,8 @@ func TestAMissingDistributedFileIsAnError(t *testing.T) {
 }
 
 // The confirmation compares an instance with the file that was distributed to it, so it recomputes
-// the file's digest: a file changed after rendering, even where no id changes, is not the rendered one.
+// the file's digest: a file changed after rendering, even where no id changes, is not the rendered
+// one.
 func TestADistributedFileIsReadAsTheSinkWroteItAndAChangeAfterRenderingIsAnError(t *testing.T) {
 	out := t.TempDir()
 	err := infrastructure.Files{}.Write(out, application.Output{Instances: []application.InstanceOutput{{

@@ -18,10 +18,10 @@ var answerRoute = application.Route{ID: "internal.edge.937ee30909fc", Plugins: m
 	"mocking": application.Mocking{ResponseExample: `{"digest":"` + application.DigestPlaceholder + `"}`},
 }}
 
-// A rename that fails after another succeeded puts back the file already replaced, or removes it when
-// there was none, so that every instance keeps its current file and no other file is left behind.
-// The second of the three renames fails: the first instance's apisix.yaml is already in place, and the
-// second instance's and config.yaml are not.
+// A rename that fails after another succeeded puts back the file already replaced, or removes it
+// when there was none, so that every instance keeps its current file and no other file is left
+// behind. The second of the three renames fails: the first instance's apisix.yaml is already in
+// place, and the second instance's and config.yaml are not.
 func TestAFailedRenamePutsBackTheFilesAlreadyReplaced(t *testing.T) {
 	output := func(id string) application.Output {
 		file := application.ApisixFile{Routes: []application.Route{{ID: id}, answerRoute}}
@@ -74,8 +74,8 @@ func everyFile(t *testing.T, dir string) map[string]string {
 }
 
 // The encoder always ends apisix.yaml with the #END marker, so no input can produce a file without
-// it. The fixtures are such files. APISIX looks for the marker, followed by nothing but white space,
-// in the last 10 bytes of the file.
+// it. The fixtures are such files. APISIX looks for the marker, followed by nothing but white
+// space, in the last 10 bytes of the file.
 func TestARouteFileWithoutTheEndMarkerIsRefused(t *testing.T) {
 	const want = "the apisix.yaml of 10.0.0.5 does not end with the #END marker, without which APISIX never applies it"
 	for _, content := range []string{

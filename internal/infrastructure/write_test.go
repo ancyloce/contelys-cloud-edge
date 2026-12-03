@@ -69,9 +69,9 @@ func TestTheFilesReplaceTheCurrentOnesAndOnlyTheirOwnerReadsApisixYaml(t *testin
 	}
 }
 
-// APISIX checks the modification time of apisix.yaml every second, at a resolution of one second, so
-// a file whose time lies in the second that it has already loaded is never applied (section 03). A
-// second replacement within that second therefore waits for the next one instead of being lost.
+// APISIX checks the modification time of apisix.yaml every second, at a resolution of one second,
+// so a file whose time lies in the second that it has already loaded is never applied (section 03).
+// A second replacement within that second therefore waits for the next one instead of being lost.
 func TestASecondReplacementWithinOneSecondWaitsForTheNextSecond(t *testing.T) {
 	out := t.TempDir()
 	path := filepath.Join(out, "10.0.0.5", "apisix.yaml")

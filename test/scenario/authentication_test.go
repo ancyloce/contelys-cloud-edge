@@ -44,8 +44,8 @@ routes:
 // remainder, an anonymous route of Identity's own, and a WebSocket route to the echo upstream that
 // stands in for Collaboration. It holds an Edge instance, a stub Identity, stubs of projects and
 // of Collaboration that refuse a request without an internal token of that Identity, and a stub of
-// Authoring. Edge reaches Identity through identityProxy and projects through the proxy of its stub,
-// each of which injects failures.
+// Authoring. Edge reaches Identity through identityProxy and projects through the proxy of its
+// stub, each of which injects failures.
 type authenticated struct {
 	identity      *identityStub
 	identityProxy *faultProxy
@@ -166,8 +166,9 @@ func TestTheRouteToIdentitysAuthenticationEndpointAnswersOnNoListenerOfTheNetwor
 	}
 }
 
-// Design section 04, "What Identity must answer": a refusal by Identity causes no call to the domain
-// service, and the caller receives Identity's status and its challenge, and never a body of Identity.
+// Design section 04, "What Identity must answer": a refusal by Identity causes no call to the
+// domain service, and the caller receives Identity's status and its challenge, and never a body of
+// Identity.
 func TestARequestThatIdentityRefusesReachesNoDeployableAndReturnsIdentitysStatusWithoutItsBody(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
@@ -443,9 +444,9 @@ const (
 
 // V04: Identity answers with oversized headers or body. Oversized headers refuse the request with
 // 502. An oversized body reaches neither the caller nor Edge's memory, because the loopback route
-// replaces it: a refusal stays a refusal, and an answer that admits still admits only with the token
-// that Identity issued in it (Edge ADR 0006). Edge's memory stays within the bound that was written
-// down before the run.
+// replaces it: a refusal stays a refusal, and an answer that admits still admits only with the
+// token that Identity issued in it (Edge ADR 0006). Edge's memory stays within the bound that was
+// written down before the run.
 func TestAnOversizedAnswerOfIdentityStaysOutOfEdgesMemoryAndAwayFromTheCaller(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)

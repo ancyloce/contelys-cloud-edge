@@ -37,13 +37,14 @@ var requiredOfEdge = map[string]int{
 const identityBody = `{"title":"a body of the stub Identity"}` + "\n"
 
 // identityStub is a stub Identity in this process (design section 04). It asks every caller for a
-// certificate and requires one on its authentication endpoint alone, where the name must be edge, as
-// Identity does. There it records every call byte for byte and answers what the scenario selected.
-// It keeps to the authentication operation of Identity's OpenAPI contract, with the values of the
-// defaults file, which are provisional until the stub reads that contract (ticket 26): the path,
-// the name of the limit-key header, and an internal token and a limit key of the largest size and
-// in the form that the contract allows. On every other path it answers as the stub of a deployable
-// does, without asking for a certificate, as Identity does on the routes of its own fragment.
+// certificate and requires one on its authentication endpoint alone, where the name must be edge,
+// as Identity does. There it records every call byte for byte and answers what the scenario
+// selected. It keeps to the authentication operation of Identity's OpenAPI contract, with the
+// values of the defaults file, which are provisional until the stub reads that contract (ticket
+// 26): the path, the name of the limit-key header, and an internal token and a limit key of the
+// largest size and in the form that the contract allows. On every other path it answers as the stub
+// of a deployable does, without asking for a certificate, as Identity does on the routes of its own
+// fragment.
 type identityStub struct {
 	// recorder keeps the calls of the authentication endpoint, and ownRoutes the requests of every
 	// other path.

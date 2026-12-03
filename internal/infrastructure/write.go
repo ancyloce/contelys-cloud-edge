@@ -19,10 +19,10 @@ import (
 
 // Write implements application.Sink. It encodes and checks every file before it writes any, so a
 // file that breaks a rule leaves the current ones in place. Each file is written beside the current
-// one, and only when all of them are written are they renamed into place, so that APISIX never reads
-// a half-written file and a failure while writing replaces none. Until every new file is in place,
-// each current file keeps a second name, so that a failed rename puts back the files that it already
-// replaced. apisix.yaml holds keys, so only its owner may read it.
+// one, and only when all of them are written are they renamed into place, so that APISIX never
+// reads a half-written file and a failure while writing replaces none. Until every new file is in
+// place, each current file keeps a second name, so that a failed rename puts back the files that it
+// already replaced. apisix.yaml holds keys, so only its owner may read it.
 func (Files) Write(dir string, out application.Output) error {
 	return write(dir, out, os.Rename)
 }

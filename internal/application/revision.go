@@ -19,7 +19,8 @@ const RevisionPath = "/" + string(EdgeSlug) + "/revision"
 // mocking is the one made for a fixed answer.
 const FixedResponsePlugin = "mocking"
 
-// RevisionRouteID is the id of the fixed-response route, which answers GET on the internal listener.
+// RevisionRouteID is the id of the fixed-response route, which answers GET on the internal
+// listener.
 var RevisionRouteID = routeID(internalListener, EdgeSlug, revisionPaths, revisionMethods)
 
 var revisionPaths, revisionMethods = []string{RevisionPath}, []string{http.MethodGet}
