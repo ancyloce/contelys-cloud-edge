@@ -544,9 +544,9 @@ type edge struct {
 
 // startEdge starts an Edge instance with the rendered files in out, mounted as a deployment mounts
 // them: config.yaml and the trust store as files, and the instance's directory, which holds its
-// apisix.yaml, at /etc/edge/routes. A file renamed into that directory is applied without a restart.
-// The renderer writes apisix.yaml for its owner alone, and the deployment gives it to the user that
-// Edge runs as. Here the files are made readable for every user instead.
+// apisix.yaml, at /etc/edge/routes. A file renamed into that directory is applied without a
+// restart. The renderer writes apisix.yaml for its owner alone, and the deployment gives it to the
+// user that Edge runs as. Here the files are made readable for every user instead.
 func startEdge(t *testing.T, ca *fixture.Authority, out string) *edge {
 	t.Helper()
 	return startEdgeMounting(t, ca, out, directoryMount(out), controlAnswers(http.StatusOK))
@@ -581,8 +581,8 @@ func startEdgeAt(t *testing.T, ca *fixture.Authority, out, address string) *edge
 	return startEdgeMountingAt(t, ca, out, address, filepath.Join(out, address)+":"+routesDirectory+":ro", controlAnswers(http.StatusOK))
 }
 
-// startEdgeMounting starts an Edge instance whose routes come in through the bind mount routesMount,
-// and waits until ready holds.
+// startEdgeMounting starts an Edge instance whose routes come in through the bind mount
+// routesMount, and waits until ready holds.
 func startEdgeMounting(t *testing.T, ca *fixture.Authority, out, routesMount string, ready wait.Strategy) *edge {
 	t.Helper()
 	return startEdgeMountingAt(t, ca, out, edgeAddress, routesMount, ready)
@@ -649,9 +649,9 @@ func (e *edge) logs(t *testing.T) string {
 	return string(content)
 }
 
-// peakMemory is the largest amount of memory, in bytes, that the instance's container has used since
-// it started, as its control group records it: memory.peak of control groups v2, which Linux has
-// from version 5.19 on.
+// peakMemory is the largest amount of memory, in bytes, that the instance's container has used
+// since it started, as its control group records it: memory.peak of control groups v2, which Linux
+// has from version 5.19 on.
 func (e *edge) peakMemory(t *testing.T) int {
 	t.Helper()
 	code, output := e.runInContainer(t, "cat", "/sys/fs/cgroup/memory.peak")
@@ -943,9 +943,9 @@ func marshal(t *testing.T, v any) []byte {
 	return content
 }
 
-// confirm runs edge confirm against the instance, as both profiles run it after a rendering, for the
-// instance at address of the rendered output out. It returns what the command wrote and the error of
-// its exit status.
+// confirm runs edge confirm against the instance, as both profiles run it after a rendering, for
+// the instance at address of the rendered output out. It returns what the command wrote and the
+// error of its exit status.
 func (e *edge) confirm(t *testing.T, out, address, revision string) (string, error) {
 	t.Helper()
 	secrets := t.TempDir()

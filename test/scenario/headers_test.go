@@ -14,8 +14,8 @@ import (
 	"github.com/ancyloce/contelys-cloud-edge/test/fixture"
 )
 
-// forged are the headers of V05 that a caller sends to state an identity, a client address, a path, a
-// method or a request ID of its own: the reserved identity headers of design section 06 with the
+// forged are the headers of V05 that a caller sends to state an identity, a client address, a path,
+// a method or a request ID of its own: the reserved identity headers of design section 06 with the
 // limit key among them, the forwarded headers and the request ID. Every value names itself, so that
 // it is found wherever it arrives.
 func forged(limitKeyHeader string) http.Header {
@@ -112,8 +112,8 @@ func TestOnAnAuthenticatedRouteNothingForgedReachesTheDeployableOrIdentity(t *te
 }
 
 // Design section 06: X-Forwarded-Port carries the port that the caller used. A caller on another
-// port than that of HTTPS names it in Host, and Edge passes that port on, and never the one that the
-// caller wrote into the header itself.
+// port than that of HTTPS names it in Host, and Edge passes that port on, and never the one that
+// the caller wrote into the header itself.
 func TestXForwardedPortCarriesThePortOfTheCallersHost(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
@@ -133,8 +133,8 @@ func TestXForwardedPortCarriesThePortOfTheCallersHost(t *testing.T) {
 }
 
 // V05, for a reserved header that arrives on several lines or in other letters: Edge clears every
-// line of it, so the request ID stays Edge's own, and nginx refuses a request with two Authorization
-// lines before any route sees it.
+// line of it, so the request ID stays Edge's own, and nginx refuses a request with two
+// Authorization lines before any route sees it.
 func TestAReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
@@ -267,7 +267,8 @@ func (e *edge) logged(t *testing.T, paths ...string) logged {
 // V16, for the logs: the session cookie is used on a request that is admitted, on requests that
 // Edge refuses, and on one whose upstream fails. Its value appears nowhere in what Edge writes, and
 // neither does an internal token. The access log holds no query string. The error-log lines of a
-// request carry its request line with the query string, which no setting removes (design section 06).
+// request carry its request line with the query string, which no setting removes (design section
+// 06).
 func TestNeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticated(t)
@@ -311,7 +312,8 @@ func TestNeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString
 			t.Errorf("an access-log line carries a query string: %s", line)
 		}
 	}
-	// The error log has lines for the request whose upstream failed, and each carries the request line.
+	// The error log has lines for the request whose upstream failed, and each carries the request
+	// line.
 	failed := "GET /api/v1/projects/failing?word=query-of-the-failed-request HTTP/1.1"
 	ofTheFailedRequest := slices.DeleteFunc(slices.Clone(output.errLog), func(line string) bool {
 		return !strings.Contains(line, "/api/v1/projects/failing")

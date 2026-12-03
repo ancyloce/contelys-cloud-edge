@@ -207,8 +207,8 @@ func (in *Inputs) Fragment(t testing.TB, slug, content string) {
 	in.Write(t, filepath.Join("fragments", slug, infrastructure.FragmentFile), content)
 }
 
-// Contract writes the OpenAPI contract of the deployable slug, one file openapi.yaml in OpenAPI 3.0.3
-// as the layout standard gives it, with the given path templates, such as
+// Contract writes the OpenAPI contract of the deployable slug, one file openapi.yaml in OpenAPI
+// 3.0.3 as the layout standard gives it, with the given path templates, such as
 // /api/v1/projects/{projectId}, each with one operation.
 func (in *Inputs) Contract(t testing.TB, slug string, paths ...string) {
 	t.Helper()

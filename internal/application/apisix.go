@@ -178,13 +178,14 @@ type SSL struct {
 	Key  string   `yaml:"key"`
 }
 
-// ResponseRewrite is the configuration of the built-in response-rewrite plugin, which Edge uses only
-// for the Strict-Transport-Security header and for the fixed body of the loopback route.
+// ResponseRewrite is the configuration of the built-in response-rewrite plugin, which Edge uses
+// only for the Strict-Transport-Security header and for the fixed body of the loopback route.
 type ResponseRewrite struct {
 	Headers *ResponseHeaders `yaml:"headers,omitempty"`
 	// Body replaces the body of an answer: the plugin ends the answer with it at the first chunk.
 	Body string `yaml:"body,omitempty"`
-	// Vars are the conditions on which the plugin changes an answer. Without them it changes every one.
+	// Vars are the conditions on which the plugin changes an answer. Without them it changes every
+	// one.
 	Vars [][]any `yaml:"vars,omitempty"`
 }
 
@@ -194,8 +195,8 @@ type ResponseHeaders struct {
 }
 
 // TrafficLabel is the configuration of the built-in traffic-label plugin, which Edge uses only to
-// clear the Cookie header on a route: its one rule applies to every request, and its one action sets
-// headers of the request.
+// clear the Cookie header on a route: its one rule applies to every request, and its one action
+// sets headers of the request.
 type TrafficLabel struct {
 	Rules []TrafficLabelRule `yaml:"rules"`
 }
@@ -210,8 +211,9 @@ type TrafficLabelAction struct {
 	SetHeaders map[string]string `yaml:"set_headers"`
 }
 
-// ForwardAuth is the configuration of the built-in forward-auth plugin, with the settings of section
-// 04. The plugin also sends the original method, scheme, host and URI as X-Forwarded-* headers.
+// ForwardAuth is the configuration of the built-in forward-auth plugin, with the settings of
+// section 04. The plugin also sends the original method, scheme, host and URI as X-Forwarded-*
+// headers.
 type ForwardAuth struct {
 	URI string `yaml:"uri"`
 	// RequestHeaders are the headers of the request that the plugin sends to Identity.
@@ -227,8 +229,8 @@ type ForwardAuth struct {
 	Timeout Milliseconds `yaml:"timeout"`
 }
 
-// RequestID is the configuration of the built-in request-id plugin, which keeps its defaults: it adds
-// X-Request-Id to a request that carries none, and to the answer.
+// RequestID is the configuration of the built-in request-id plugin, which keeps its defaults: it
+// adds X-Request-Id to a request that carries none, and to the answer.
 type RequestID struct{}
 
 // Mocking is the configuration of the built-in mocking plugin, which answers the fixed-response

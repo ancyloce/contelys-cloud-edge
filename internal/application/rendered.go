@@ -6,8 +6,8 @@ import (
 )
 
 // checkRendered applies the rules of section 03 to a rendered apisix.yaml: every route and upstream
-// carries an explicit id, no two items of one kind share an id, and every route carries a name and a
-// condition that binds it to one of Edge's listeners. APISIX gives an item without an id one from
+// carries an explicit id, no two items of one kind share an id, and every route carries a name and
+// a condition that binds it to one of Edge's listeners. APISIX gives an item without an id one from
 // its position in the file, lets the later of two items with one id replace the earlier, and lets a
 // route without the condition answer on every listener. No input can break these rules: they guard
 // against a defect of Edge's own templates, so a broken one is an error and not a refusal.

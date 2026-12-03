@@ -132,8 +132,9 @@ routes:
 }
 
 // Design section 04: the loopback route forwards to Identity's authentication endpoint over mutual
-// TLS, replaces the body of every answer with a fixed short body, and waits longer for Identity than
-// forward-auth waits for the route. Its upstream is the only one that presents Edge's certificate.
+// TLS, replaces the body of every answer with a fixed short body, and waits longer for Identity
+// than forward-auth waits for the route. Its upstream is the only one that presents Edge's
+// certificate.
 func TestTheLoopbackRouteForwardsToIdentitysAuthenticationEndpointWithEdgesCertificate(t *testing.T) {
 	in := newInputs(t)
 	withIdentity(t, in)
@@ -253,10 +254,10 @@ routes:
 }
 
 // Design section 04: a route with traffic: websocket matches only when the Origin header is the
-// application origin, so a handshake from another origin finds no route. It keeps the ordinary https
-// upstream and asks nginx to relay the upgraded connection, and it takes the wait for the upstream's
-// connection and the idle timeout from its traffic class. Its handshake is authenticated like every
-// other request.
+// application origin, so a handshake from another origin finds no route. It keeps the ordinary
+// https upstream and asks nginx to relay the upgraded connection, and it takes the wait for the
+// upstream's connection and the idle timeout from its traffic class. Its handshake is authenticated
+// like every other request.
 func TestAWebSocketRouteMatchesOnlyTheApplicationOriginAndTakesItsIdleTimeoutFromItsClass(t *testing.T) {
 	in := newInputs(t)
 	withIdentity(t, in)
@@ -339,10 +340,10 @@ keycloak:
 `)
 }
 
-// ADR 0064: Edge's own template publishes three path families of Keycloak's application realm on the
-// authentication hostname, with HEAD on the link of an action email, and nothing else of Keycloak.
-// The routes are anonymous and carry what every external route carries: the request ID and
-// Strict-Transport-Security. The reserved headers, Authorization among them, are cleared on the
+// ADR 0064: Edge's own template publishes three path families of Keycloak's application realm on
+// the authentication hostname, with HEAD on the link of an action email, and nothing else of
+// Keycloak. The routes are anonymous and carry what every external route carries: the request ID
+// and Strict-Transport-Security. The reserved headers, Authorization among them, are cleared on the
 // whole external listener, and no route clears the cookie, which Keycloak's pages depend on.
 func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing.T) {
 	in := newInputs(t)

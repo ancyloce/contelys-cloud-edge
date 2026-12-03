@@ -61,8 +61,8 @@ const EdgeSlug Slug = "edge"
 // routes (section 03).
 const KeycloakSlug Slug = "keycloak"
 
-// IdentitySlug is Identity's slug. Its instances in the instances file are the ones that the loopback
-// route calls for every request that needs an authenticated caller (section 04).
+// IdentitySlug is Identity's slug. Its instances in the instances file are the ones that the
+// loopback route calls for every request that needs an authenticated caller (section 04).
 const IdentitySlug Slug = "identity"
 
 // AuthoringSlug is Authoring's slug. Its fragment alone may claim the remainder of the application
@@ -218,8 +218,8 @@ type WebSocketClass struct {
 	IdleTimeoutS       Seconds    `yaml:"idle_timeout_s"`
 }
 
-// AuthenticationClass holds the timeouts of the call to Identity: the one that bounds forward-auth's
-// whole call, and the loopback route's own toward Identity, which lie above it.
+// AuthenticationClass holds the timeouts of the call to Identity: the one that bounds
+// forward-auth's whole call, and the loopback route's own toward Identity, which lie above it.
 type AuthenticationClass struct {
 	IdentityCallTimeoutMS Milliseconds `yaml:"identity_call_timeout_ms"`
 	LoopbackTimeoutsMS    TimeoutsMS   `yaml:"loopback_timeouts_ms"`

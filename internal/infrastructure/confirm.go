@@ -18,9 +18,9 @@ import (
 )
 
 // ReadDistributed implements application.Distribution. It reads <out>/<instance>/apisix.yaml as the
-// sink wrote it: the ids of its routes and upstreams, and the answer of its fixed-response route. It
-// recomputes the file's digest, so that a file changed after rendering is not taken for the rendered
-// one, also where no id changed.
+// sink wrote it: the ids of its routes and upstreams, and the answer of its fixed-response route.
+// It recomputes the file's digest, so that a file changed after rendering is not taken for the
+// rendered one, also where no id changed.
 func (Files) ReadDistributed(req application.ConfirmRequest) (application.Distributed, error) {
 	path := filepath.Join(req.Out, req.Instance, "apisix.yaml")
 	content, err := os.ReadFile(path)
@@ -94,8 +94,8 @@ type Endpoints struct{}
 // answerLimit bounds how much of an answer of the fixed-response route is read.
 const answerLimit = 1 << 12
 
-// Open implements application.RunningInstances. The internal listener is verified against the trust store
-// of the secret files and the name edge, which its certificate carries (section 07).
+// Open implements application.RunningInstances. The internal listener is verified against the trust
+// store of the secret files and the name edge, which its certificate carries (section 07).
 func (Endpoints) Open(req application.ConfirmRequest) (application.RunningInstance, error) {
 	trustStore, err := os.ReadFile(filepath.Join(req.Secrets, TrustStoreFile))
 	if err != nil {

@@ -140,8 +140,8 @@ func prefixBase(path string) (string, bool) {
 	return strings.TrimSuffix(path, "*"), true
 }
 
-// under reports whether path lies under prefix, a path that ends in /*: it starts with what precedes
-// the * and is not the prefix itself.
+// under reports whether path lies under prefix, a path that ends in /*: it starts with what
+// precedes the * and is not the prefix itself.
 func under(path, prefix string) bool {
 	base, isPrefix := prefixBase(prefix)
 	return isPrefix && path != prefix && strings.HasPrefix(path, base)
@@ -164,9 +164,9 @@ func firstSegment(path string) string {
 }
 
 // inContract reports whether a fragment's path is a path of the contract. An exact path matches one
-// of the contract's path templates, in which a parameter such as {projectId} stands for one segment.
-// A prefix stands for a parameter: the segment that follows it in one of the templates holds one, as
-// /api/v1/projects/* stands for {projectId} in /api/v1/projects/{projectId}.
+// of the contract's path templates, in which a parameter such as {projectId} stands for one
+// segment. A prefix stands for a parameter: the segment that follows it in one of the templates
+// holds one, as /api/v1/projects/* stands for {projectId} in /api/v1/projects/{projectId}.
 func inContract(path string, contract []string) bool {
 	base, isPrefix := prefixBase(path)
 	if !isPrefix {

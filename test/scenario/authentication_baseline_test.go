@@ -153,9 +153,9 @@ func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing
 	}
 }
 
-// forward-auth checks the name of its HTTP client, plugin_attr.forward-auth.http_client, only when a
-// request reaches it. An instance with a name that the plugin does not know starts and serves, and
-// answers every request of a route that needs an authenticated caller with status_on_error.
+// forward-auth checks the name of its HTTP client, plugin_attr.forward-auth.http_client, only when
+// a request reaches it. An instance with a name that the plugin does not know starts and serves,
+// and answers every request of a route that needs an authenticated caller with status_on_error.
 func TestAnUnknownHTTPClientOfForwardAuthRefusesEveryAuthenticatedRequest(t *testing.T) {
 	t.Parallel()
 	env := startAuthenticatedWith(t, func(out string) {

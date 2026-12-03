@@ -15,8 +15,8 @@ import (
 	"github.com/ancyloce/contelys-cloud-edge/test/fixture"
 )
 
-// applicationOrigin is the origin of the authoring app, the only one whose WebSocket handshake finds
-// a route (design section 04).
+// applicationOrigin is the origin of the authoring app, the only one whose WebSocket handshake
+// finds a route (design section 04).
 const applicationOrigin = "https://" + fixture.ApplicationHostname
 
 // liveEditing is a path of the WebSocket route of the scenarios.

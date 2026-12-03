@@ -55,9 +55,9 @@ func trialLoad(trial Trial, image string, in Inputs, out Output) error {
 	return nil
 }
 
-// compareLoaded requires that the instance loaded exactly the rendered routes and upstreams. A route
-// of a fragment that it did not load is a refusal of that fragment. Any other difference is an
-// error, because no fragment caused it: an upstream's instances come from the instances file.
+// compareLoaded requires that the instance loaded exactly the rendered routes and upstreams. A
+// route of a fragment that it did not load is a refusal of that fragment. Any other difference is
+// an error, because no fragment caused it: an upstream's instances come from the instances file.
 func compareLoaded(file ApisixFile, loaded Loaded, fragments []Fragment) error {
 	fragmentOf := map[string]Slug{}
 	for _, fragment := range fragments {

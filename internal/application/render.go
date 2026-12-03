@@ -225,9 +225,9 @@ func onListener(port int) [][]any {
 	return [][]any{{"server_port", "==", port}}
 }
 
-// outsideTheReservedPrefixes keeps Authoring's remainder off the paths that design section 03 leaves
-// to Edge: an unclaimed path under /api/, and every path under /internal in any case, as underAPI and
-// underInternal tell them apart. Such a request finds no route, and Edge answers 404.
+// outsideTheReservedPrefixes keeps Authoring's remainder off the paths that design section 03
+// leaves to Edge: an unclaimed path under /api/, and every path under /internal in any case, as
+// underAPI and underInternal tell them apart. Such a request finds no route, and Edge answers 404.
 var outsideTheReservedPrefixes = [][]any{
 	{"uri", "!", "~~", pathAndUnder("/api")},
 	{"uri", "!", "~*", pathAndUnder("/internal")},
@@ -236,7 +236,8 @@ var outsideTheReservedPrefixes = [][]any{
 // routeID derives a route's id from its listener, the deployable's slug, its paths and its methods,
 // so that the id stays the same while they do, and two routes on the same paths with other methods
 // get their own ids. The hash reads the sorted paths and then the sorted methods, one per line; a
-// path starts with / and a method never does. APISIX allows at most 64 characters of [a-zA-Z0-9._-].
+// path starts with / and a method never does. APISIX allows at most 64 characters of
+// [a-zA-Z0-9._-].
 func routeID(on listener, slug Slug, paths, methods []string) string {
 	sortedPaths, sortedMethods := slices.Sorted(slices.Values(paths)), slices.Sorted(slices.Values(methods))
 	sum := sha256.Sum256([]byte(strings.Join(slices.Concat(sortedPaths, sortedMethods), "\n")))

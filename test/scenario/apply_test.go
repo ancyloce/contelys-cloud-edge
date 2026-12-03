@@ -71,8 +71,8 @@ func TestTheFixedResponseRouteAnswersTheRevisionAndTheDigestOnTheInternalListene
 }
 
 // APISIX compares the modification time of apisix.yaml at a resolution of one second, so a file
-// whose time lies in the second that an instance loaded is never applied, whatever it holds. This is
-// why the renderer never replaces the file twice within one second (section 03).
+// whose time lies in the second that an instance loaded is never applied, whatever it holds. This
+// is why the renderer never replaces the file twice within one second (section 03).
 func TestAFileWhoseTimeLiesInTheSecondThatTheInstanceLoadedIsNeverApplied(t *testing.T) {
 	t.Parallel()
 	current := projectsOnly(t)
