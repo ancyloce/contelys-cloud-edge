@@ -108,22 +108,42 @@ type stub struct {
 	readiness string
 	notReady  atomic.Bool
 	probes    recorder
-	// fails makes the stub close the connection of a call that it recorded without answering, so
-	// that Edge answers the call 502.
-	fails atomic.Bool
-	// relaysFailure makes the stub answer a call 502 itself, as an instance does that relays a
-	// failed call of its own.
-	relaysFailure atomic.Bool
+	// fault is how the stub fails each call that it records: answersCalls unless a scenario sets
+	// another.
+	fault atomicOf[stubFault]
 	// drained gives the stub the weight 0 in the instances file, which a deployable's role writes
 	// to drain an instance (section 07).
 	drained bool
 	// delay holds every call that long before the stub answers it, so that calls are in flight
 	// when the stub stops.
-	delay atomic.Int64
+	delay atomicOf[time.Duration]
 	// config is the TLS configuration of the stub's server, which serves again after a restart.
 	config *tls.Config
 	server *http.Server
 }
+
+// stubFault is how a stub fails a call that it recorded, as an instance can.
+type stubFault int64
+
+const (
+	// answersCalls answers the call.
+	answersCalls stubFault = iota
+	// dropsCalls closes the connection of the call without answering, so that Edge answers
+	// the call 502.
+	dropsCalls
+	// relaysFailures answers the call 502 itself, as an instance does that relays a failed
+	// call of its own.
+	relaysFailures
+)
+
+// atomicOf holds a value that the stub's handlers read while a scenario sets it.
+type atomicOf[T ~int64] struct{ value atomic.Int64 }
+
+// Load returns the value.
+func (a *atomicOf[T]) Load() T { return T(a.value.Load()) }
+
+// Store sets the value.
+func (a *atomicOf[T]) Store(value T) { a.value.Store(int64(value)) }
 
 // stop stops the stub's server and closes its connections, as an instance that stops does: a
 // connection to its port is then refused.
@@ -132,16 +152,20 @@ func (s *stub) stop() {
 }
 
 // shutDown stops the stub as the shared service library stops an instance on SIGTERM: it accepts
-// no more connections, closes the idle ones and answers the calls in flight, for at most the
-// library's 10 s.
+// no more connections, closes the idle ones and answers the calls in flight, for at most
+// libraryShutdownBound.
 func (s *stub) shutDown(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), libraryShutdownBound)
 	defer cancel()
 	if err := s.server.Shutdown(ctx); err != nil {
 		t.Fatalf("the instance at port %d did not stop in time: %v", s.port, err)
 	}
 }
+
+// libraryShutdownBound is how long an instance built from the shared service library's template
+// answers its calls in flight after SIGTERM before it stops (design section 07).
+const libraryShutdownBound = 10 * time.Second
 
 // restart serves the stub again on its port after a stop, as an instance does that starts again.
 func (s *stub) restart(t *testing.T) {
@@ -301,14 +325,14 @@ func (s *stub) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r)
-	time.Sleep(time.Duration(s.delay.Load()))
-	if s.fails.Load() {
+	time.Sleep(s.delay.Load())
+	switch s.fault.Load() {
+	case dropsCalls:
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			conn.Close()
 		}
 		return
-	}
-	if s.relaysFailure.Load() {
+	case relaysFailures:
 		w.Header().Set(stubHeader, string(s.slug))
 		w.WriteHeader(http.StatusBadGateway)
 		return
@@ -447,9 +471,7 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 		}
 	}
 	args := in.Args(out)
-	if s.revision != "" {
-		args[slices.Index(args, "--revision")+1] = s.revision
-	}
+	args[slices.Index(args, "--revision")+1] = s.renderedRevision()
 	output, err := exec.Command(edgeCommand, args...).CombinedOutput()
 	return string(output), err
 }
@@ -476,6 +498,19 @@ func (s setup) apply(t *testing.T, out string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// applied applies the rendering into out and waits until Edge confirms its revision.
+func (s setup) applied(t *testing.T, edge *edge, out string) {
+	t.Helper()
+	s.apply(t, out)
+	edge.confirmed(t, out, edgeAddress, s.renderedRevision())
+}
+
+// renderedRevision is the revision that the rendering writes: the scenario's own, or else the
+// fixture's.
+func (s setup) renderedRevision() string {
+	return cmp.Or(s.revision, fixture.Revision)
 }
 
 // contractPaths are the path templates of a contract that holds every path of a fragment.
@@ -753,7 +788,7 @@ func (e *edge) internalCall(t *testing.T, method, target, body string, headerLin
 // returns the answer.
 func (e *edge) raw(t *testing.T, listener, serverName, method, target, body string, headerLines ...string) *http.Response {
 	t.Helper()
-	conn, err := tls.Dial("tcp", e.address(t, listener), &tls.Config{RootCAs: e.ca.Pool(), ServerName: serverName})
+	conn, err := dialTLS(e.address(t, listener), &tls.Config{RootCAs: e.ca.Pool(), ServerName: serverName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +817,14 @@ func proxyLine(destinationPort int) string {
 	return "PROXY TCP4 198.51.100.7 192.0.2.20 40000 " + strconv.Itoa(destinationPort) + "\r\n"
 }
 
-// exchangeTimeout bounds one request and its answer on a connection of its own.
+// dialTLS opens a connection of its own to address and completes its TLS handshake within
+// exchangeTimeout.
+func dialTLS(address string, config *tls.Config) (*tls.Conn, error) {
+	return tls.DialWithDialer(&net.Dialer{Timeout: exchangeTimeout}, "tcp", address, config)
+}
+
+// exchangeTimeout bounds each step of a request on a connection of its own: the connection with
+// its TLS handshake, and the request with its answer.
 const exchangeTimeout = 10 * time.Second
 
 // exchange writes a request on conn, which it closes when the test ends, with the request target
@@ -927,7 +969,7 @@ func (e *edge) confirmed(t *testing.T, out, address, revision string) {
 // carries, as a deployable or the confirmation does.
 func (e *edge) internalGet(t *testing.T, path string) *http.Response {
 	t.Helper()
-	response, err := e.internalClient(true).Get("https://" + e.address(t, internalListener) + path)
+	response, err := e.internalClient(keptConnections).Get("https://" + e.address(t, internalListener) + path)
 	if err != nil {
 		t.Fatalf("GET %s on the internal listener: %v", path, err)
 	}
@@ -935,12 +977,22 @@ func (e *edge) internalGet(t *testing.T, path string) *http.Response {
 	return response
 }
 
+// connectionUse is how a client of the internal listener uses its connections to Edge.
+type connectionUse int
+
+const (
+	// keptConnections keeps each connection for the calls that follow.
+	keptConnections connectionUse = iota
+	// aConnectionPerCall opens a connection for each call.
+	aConnectionPerCall
+)
+
 // internalClient is a client of the internal listener that verifies Edge's certificate for the name
-// edge, as a deployable's client does, and keeps its connections to Edge where keepAlive holds.
-func (e *edge) internalClient(keepAlive bool) *http.Client {
+// edge, as a deployable's client does, and uses its connections to Edge as use says.
+func (e *edge) internalClient(use connectionUse) *http.Client {
 	return &http.Client{Timeout: exchangeTimeout, Transport: &http.Transport{
 		TLSClientConfig:   &tls.Config{RootCAs: e.ca.Pool(), ServerName: string(application.EdgeSlug)},
-		DisableKeepAlives: !keepAlive,
+		DisableKeepAlives: use == aConnectionPerCall,
 	}}
 }
 

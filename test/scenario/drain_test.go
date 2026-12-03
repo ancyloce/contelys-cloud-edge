@@ -42,8 +42,9 @@ func startTraffic(t *testing.T, edge *edge, slug application.Slug) *traffic {
 	t.Helper()
 	url := "https://" + edge.address(t, internalListener) + callPath(slug)
 	tr := &traffic{stop: make(chan struct{})}
+	uses := [...]connectionUse{keptConnections, aConnectionPerCall}
 	for i := range trafficCallers {
-		client := edge.internalClient(i%2 == 0)
+		client := edge.internalClient(uses[i%len(uses)])
 		tr.done.Go(func() {
 			for {
 				select {
@@ -100,7 +101,7 @@ func untilReady(t *testing.T, ca *fixture.Authority, s *stub) {
 		TLSClientConfig: &tls.Config{RootCAs: ca.Pool(), ServerName: string(s.slug)},
 	}}
 	url := "https://127.0.0.1:" + strconv.Itoa(s.port) + s.readiness
-	within(t, exchangeTimeout, "the readiness of the instance at port "+strconv.Itoa(s.port), func() bool {
+	within(t, readinessBound, "the readiness of the instance at port "+strconv.Itoa(s.port), func() bool {
 		response, err := client.Get(url)
 		if err != nil {
 			return false
@@ -109,6 +110,9 @@ func untilReady(t *testing.T, ca *fixture.Authority, s *stub) {
 		return response.StatusCode == http.StatusOK
 	})
 }
+
+// readinessBound bounds how long the scenario waits for a restarted instance to report ready.
+const readinessBound = 10 * time.Second
 
 // callDuration is how long the instances of the rehearsal take to answer a call, so that calls
 // are in flight when an instance drains and when it stops.
@@ -120,35 +124,35 @@ const callDuration = 200 * time.Millisecond
 // the weight 0, renders and confirms; stops the instance, which answers its calls in flight first;
 // starts it again and waits until it is ready; and writes the weight 1 back, renders and confirms,
 // and waits until Edge reports the instance healthy. The instance stays down until the checks find
-// it so, as an instance does whose restart takes longer than the stub's.
+// it so, as an instance does whose restart takes longer than the stub's. The instances are
+// addressed by IP address, where a rendering keeps the health that the checks found, so that the
+// last step waits for the checks to find the restarted instance healthy (step 4 of section 07).
 func TestRestartingTheInstancesOfADeployableOneAtATimeFailsNoCall(t *testing.T) {
 	t.Parallel()
 	ca := fixture.NewAuthority(t)
 	first, second := startStub(t, ca, "projects", "projects"), startStub(t, ca, "projects", "projects")
 	instances := []*stub{first, second}
 	for _, instance := range instances {
-		instance.delay.Store(int64(callDuration))
+		instance.delay.Store(callDuration)
 	}
 	installation := setup{ca: ca, stubs: instances}
 	out := installation.render(t)
 	edge := startEdge(t, ca, out)
-	weigh := func(instance *stub, drained bool) {
-		t.Helper()
-		instance.drained = drained
-		installation.apply(t, out)
-		edge.confirmed(t, out, edgeAddress, fixture.Revision)
-	}
+	installation.stubsAt = edge.hostGatewayIP(t)
+	installation.applied(t, edge, out)
 	background := startTraffic(t, edge, "projects")
 
 	restarted := map[*stub]int{}
 	for _, instance := range instances {
-		weigh(instance, true)
+		instance.drained = true
+		installation.applied(t, edge, out)
 		instance.shutDown(t)
 		untilHealth(t, edge, instance, unhealthy)
 		instance.restart(t)
 		untilReady(t, ca, instance)
 		restarted[instance] = len(instance.recorded())
-		weigh(instance, false)
+		instance.drained = false
+		installation.applied(t, edge, out)
 		untilHealth(t, edge, instance, healthy)
 	}
 	within(t, activeCheckBound(t), "a call of each restarted instance", func() bool {
@@ -215,16 +219,11 @@ func TestARenderingKeepsTheHealthThatTheChecksFoundAtAnIPAddress(t *testing.T) {
 	out := installation.render(t)
 	edge := startEdge(t, ca, out)
 	installation.stubsAt = edge.hostGatewayIP(t)
-	installation.apply(t, out)
-	edge.confirmed(t, out, edgeAddress, fixture.Revision)
-	notReady.notReady.Store(true)
-	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
-	untilHealth(t, edge, notReady, unhealthy)
-	untilEveryWorkerAvoids(t, edge, notReady)
+	installation.applied(t, edge, out)
+	takeOut(t, edge, notReady)
 
-	installation.revision = "1111111111111111111111111111111111111111"
-	installation.apply(t, out)
-	edge.confirmed(t, out, edgeAddress, installation.revision)
+	installation.revision = revisionB
+	installation.applied(t, edge, out)
 	for round, deadline := 1, time.Now().Add(activeCheckBound(t)); time.Now().Before(deadline); round++ {
 		if reached := reachedInARound(t, edge, notReady); reached != 0 {
 			t.Fatalf("in round %d after the rendering %d of %d calls reached the instance that is not ready",

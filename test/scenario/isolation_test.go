@@ -34,7 +34,7 @@ var internalPathSpellings = []string{
 // spelling of spellingsOf.
 var internalRouteAndControlPaths = []string{
 	"/projects/api/v1/projects", "/identity/internal/v1/back-channel-logout",
-	"/identity/internal/v1/authentication", "/edge/revision", "/v1/routes", "/v1/healthcheck",
+	"/identity/internal/v1/authentication", application.RevisionPath, "/v1/routes", "/v1/healthcheck",
 	"/v1/upstreams", "/v1/schema", "/v1/plugins/reload", "/apisix/admin/routes",
 	"/apisix/prometheus/metrics", "/apisix/status", "/status", "/status/ready",
 }
@@ -124,7 +124,7 @@ func TestAPROXYHeaderThatNamesAnotherListenersPortReachesNoRouteOfIt(t *testing.
 		path string
 	}{
 		{listeners.InternalPort, "/projects/api/v1/projects"},
-		{listeners.InternalPort, "/edge/revision"},
+		{listeners.InternalPort, application.RevisionPath},
 		{listeners.LoopbackPort, defaults(t).Identity.AuthenticationPath},
 	} {
 		if got := edge.getBehindProxyHeader(t, c.port, c.path); !refusedByEdge(got) {
@@ -148,13 +148,13 @@ func TestTheInternalListenerRefusesIdentitysAuthenticationEndpointInEverySpellin
 	ca := fixture.NewAuthority(t)
 	identity := startIdentity(t, ca)
 	edge := startEdge(t, ca, setup{ca: ca, identityPort: identity.port}.render(t))
-	endpoint, slug := defaults(t).Identity.AuthenticationPath, "/"+string(application.IdentitySlug)
+	endpoint, prefix := defaults(t).Identity.AuthenticationPath, "/"+string(application.IdentitySlug)
 
 	for _, spelling := range []string{
-		slug + endpoint, slug + endpoint + "/", slug + endpoint + "/x", slug + endpoint + "?x=1",
-		slug + endpoint + ";x", slug + endpoint + "%3Bx", slug + strings.ToUpper(endpoint),
-		slug + strings.ReplaceAll(endpoint, "/", "%2F"), slug + encodedFirstLetter(endpoint), slug + "/" + endpoint,
-		slug + "/." + endpoint, slug + path.Dir(endpoint) + "/x/../" + path.Base(endpoint), slug + "/x/.." + endpoint,
+		prefix + endpoint, prefix + endpoint + "/", prefix + endpoint + "/x", prefix + endpoint + "?x=1",
+		prefix + endpoint + ";x", prefix + endpoint + "%3Bx", prefix + strings.ToUpper(endpoint),
+		prefix + strings.ReplaceAll(endpoint, "/", "%2F"), prefix + encodedFirstLetter(endpoint), prefix + "/" + endpoint,
+		prefix + "/." + endpoint, prefix + path.Dir(endpoint) + "/x/../" + path.Base(endpoint), prefix + "/x/.." + endpoint,
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			if got := edge.internalCall(t, method, spelling, ""); !refusedByEdge(got) {

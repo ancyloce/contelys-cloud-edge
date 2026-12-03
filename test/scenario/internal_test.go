@@ -170,8 +170,9 @@ func untilHealth(t *testing.T, edge *edge, s *stub, status string) {
 }
 
 // callsPerWorkerRound is how many calls, each on a connection of its own, reach every one of Edge's
-// eight worker processes but with a chance of about 0.2 %: nginx hands each connection to any
-// worker.
+// worker processes but with a small chance: nginx hands each connection to any worker. The
+// defaults file starts one worker for each CPU (worker_processes: auto), and with the eight CPUs
+// of the workstation a round misses a worker with a chance of about 0.02 %.
 const callsPerWorkerRound = 80
 
 // callPath is the path under which a deployable calls slug through the internal listener in these
@@ -209,15 +210,23 @@ func untilEveryWorkerAvoids(t *testing.T, edge *edge, s *stub) int {
 	return len(s.recorded()) - start
 }
 
+// takeOut makes s not ready and calls its deployable, which starts Edge's checks of the upstream
+// where no call started them yet, and waits until the checks find s unhealthy and every worker's
+// calls avoid it. It returns how many calls of the rounds reached s meanwhile.
+func takeOut(t *testing.T, edge *edge, s *stub) int {
+	t.Helper()
+	s.notReady.Store(true)
+	edge.internalCall(t, http.MethodGet, callPath(s.slug), "")
+	untilHealth(t, edge, s, unhealthy)
+	return untilEveryWorkerAvoids(t, edge, s)
+}
+
 // everyWorkerChecks makes every worker process of Edge check the upstream of s, which is ready and
 // has another instance that is ready: it takes s out of readiness until every worker's calls avoid
 // it, and puts it back once the checks find it healthy again.
 func everyWorkerChecks(t *testing.T, edge *edge, s *stub) {
 	t.Helper()
-	s.notReady.Store(true)
-	edge.internalCall(t, http.MethodGet, callPath(s.slug), "")
-	untilHealth(t, edge, s, unhealthy)
-	untilEveryWorkerAvoids(t, edge, s)
+	takeOut(t, edge, s)
 	s.notReady.Store(false)
 	untilHealth(t, edge, s, healthy)
 }
@@ -250,9 +259,7 @@ func TestAnInstanceThatIsNotReadyReceivesNoCallOnceItsUpstreamWasChecked(t *test
 	notReady.notReady.Store(true)
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{ready, notReady}}.render(t))
 
-	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
-	untilHealth(t, edge, notReady, unhealthy)
-	t.Logf("while the workers started their checks, the instance that is not ready received %d calls", untilEveryWorkerAvoids(t, edge, notReady))
+	t.Logf("while the workers started their checks, the instance that is not ready received %d calls", takeOut(t, edge, notReady))
 
 	if got := reachedInARound(t, edge, notReady); got != 0 {
 		t.Errorf("the instance that is not ready received %d of %d calls once every worker checked it", got, callsPerWorkerRound)
@@ -309,14 +316,14 @@ func TestAnInstanceThatAnswers502ItselfIsTakenOutUntilTheActiveCheckFindsItReady
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{other, relaying}}.render(t))
 	everyWorkerChecks(t, edge, relaying)
 
-	relaying.relaysFailure.Store(true)
+	relaying.fault.Store(relaysFailures)
 	within(t, activeCheckBound(t), "a call that the relaying instance answers", func() bool {
 		return edge.internalCall(t, http.MethodGet, callPath("projects"), "").StatusCode == http.StatusBadGateway
 	})
 	if got := edge.healthOf(t, "projects")[relaying.port]; got != unhealthy {
 		t.Fatalf("after its own 502 the instance is reported %q, want %q", got, unhealthy)
 	}
-	relaying.relaysFailure.Store(false)
+	relaying.fault.Store(answersCalls)
 	out := time.Now()
 	untilHealth(t, edge, relaying, healthy)
 	t.Logf("the instance was out for %v after its own 502", time.Since(out).Round(100*time.Millisecond))
@@ -334,9 +341,7 @@ func TestWhenNoInstanceIsReadyCallsReachEveryInstance(t *testing.T) {
 	first, second := startStub(t, ca, "projects", "projects"), startStub(t, ca, "projects", "projects")
 	second.notReady.Store(true)
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{first, second}}.render(t))
-	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
-	untilHealth(t, edge, second, unhealthy)
-	untilEveryWorkerAvoids(t, edge, second)
+	takeOut(t, edge, second)
 
 	first.notReady.Store(true)
 	untilHealth(t, edge, first, unhealthy)
@@ -366,8 +371,7 @@ func TestTheActiveCheckOfAnInstanceAtAnIPAddressVerifiesItUnderTheUpstreamsName(
 	out := current.render(t)
 	edge := startEdge(t, ca, out)
 	current.stubsAt = edge.hostGatewayIP(t)
-	current.apply(t, out)
-	edge.confirmed(t, out, edgeAddress, fixture.Revision)
+	current.applied(t, edge, out)
 
 	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
 	untilHealth(t, edge, impostor, unhealthy)
@@ -391,13 +395,15 @@ func TestACallThatAnInstanceFailsIsNeverRetried(t *testing.T) {
 	t.Parallel()
 	ca := fixture.NewAuthority(t)
 	failing, other := startStub(t, ca, "projects", "projects"), startStub(t, ca, "projects", "projects")
-	failing.fails.Store(true)
+	failing.fault.Store(dropsCalls)
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{failing, other}}.render(t))
 
 	const attempts = 10
+	var statuses []int
 	for i := range attempts {
 		marker := "X-Call: " + strconv.Itoa(i)
 		if got := edge.internalCall(t, http.MethodGet, callPath("projects"), "", marker).StatusCode; got != http.StatusBadGateway {
+			statuses = append(statuses, got)
 			continue
 		}
 		if got := callsMarked(t, failing, marker); got != 1 {
@@ -408,7 +414,8 @@ func TestACallThatAnInstanceFailsIsNeverRetried(t *testing.T) {
 		}
 		return
 	}
-	t.Fatalf("none of %d calls answered 502, while the failing instance received %d of them", attempts, len(failing.recorded()))
+	t.Fatalf("none of %d calls answered 502: they answered %v, while the failing instance received %d of them",
+		attempts, statuses, len(failing.recorded()))
 }
 
 // callsMarked counts the calls that s received with the header line marker.
@@ -437,7 +444,8 @@ func TestAConnectionWhosePeersCertificateDoesNotVerifyFailsOnBothLegs(t *testing
 		projects := startStub(t, ca, "projects", "projects")
 		edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{projects}, edgeIssuer: fixture.NewAuthority(t)}.render(t))
 
-		conn, err := tls.Dial("tcp", edge.address(t, internalListener), &tls.Config{RootCAs: ca.Pool(), ServerName: string(application.EdgeSlug)})
+		conn, err := dialTLS(edge.address(t, internalListener),
+			&tls.Config{RootCAs: ca.Pool(), ServerName: string(application.EdgeSlug)})
 		if err == nil {
 			conn.Close()
 			t.Fatal("the caller's TLS handshake with the internal listener succeeded")
