@@ -66,7 +66,8 @@ func upstreamsByID(file application.ApisixFile) map[string]application.Upstream 
 }
 
 // Every deployable that the instances file lists is reached under its slug, with every method,
-// whether it ships a route fragment or not. Edge, whose slug carries the fixed-response route, and
+// whether it ships a route fragment or not, on a route whose name, which metric labels carry, names
+// the deployable and its path alone. Edge, whose slug carries the fixed-response route, and
 // Keycloak, which is no deployable, are not.
 func TestEveryDeployableOfTheInstancesFileIsReachedOnTheInternalListenerUnderItsSlug(t *testing.T) {
 	in := validInputs()
@@ -84,6 +85,9 @@ func TestEveryDeployableOfTheInstancesFileIsReachedOnTheInternalListenerUnderIts
 		route := routes[slug]
 		if !slices.Equal(route.URIs, []string{"/" + slug + "/*"}) || len(route.Methods) != 0 || route.Host != "" {
 			t.Errorf("route to %s: paths %v, methods %v, host %q; want /%s/* for every method and host", slug, route.URIs, route.Methods, route.Host, slug)
+		}
+		if want := slug + " /" + slug + "/*"; route.Name != want {
+			t.Errorf("route to %s: name %q, want %q", slug, route.Name, want)
 		}
 	}
 	upstreams := upstreamsByID(file)

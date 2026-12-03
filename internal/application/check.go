@@ -18,7 +18,8 @@ func check(in Inputs) error {
 		if !slug.valid() {
 			return fmt.Errorf("the instances file: %q is not a slug", slug)
 		}
-		// Every slug of the file gets an upstream, which APISIX drops without an instance.
+		// Every slug of the file lists an instance: the renderer writes a file for each of Edge's
+		// own, and every other slug gets an upstream, which APISIX drops without an instance.
 		if len(in.Instances[slug]) == 0 {
 			return fmt.Errorf("the instances file: %s lists no instance", slug)
 		}
