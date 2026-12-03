@@ -443,7 +443,7 @@ routes:
 	var ids, names []any
 	for _, route := range renderOK(t, in).apisix(t, edgeAddress).items(t, "routes") {
 		if strings.HasPrefix(route["id"].(string), "internal.") {
-			continue // the fixed-response route
+			continue // the internal listener's: the fixed-response route and every deployable's
 		}
 		ids = append(ids, route["id"])
 		names = append(names, route["name"])
