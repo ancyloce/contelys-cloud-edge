@@ -120,12 +120,18 @@ const (
 
 // healthOf reads from the control listener the health that Edge's checks found for each instance of
 // slug's upstream, by the instance's port. It is empty until a call of the upstream started the
-// checks. Every worker process of Edge reads and writes the same health state.
+// checks, while the listener answers 404. Every worker process of Edge reads and writes the same
+// health state.
 func (e *edge) healthOf(t *testing.T, slug application.Slug) map[int]string {
 	t.Helper()
 	response := e.control(t, "/v1/healthcheck/upstreams/"+string(slug))
-	if response.StatusCode == http.StatusNotFound {
+	body := bodyOf(t, response)
+	switch response.StatusCode {
+	case http.StatusNotFound:
 		return nil
+	case http.StatusOK:
+	default:
+		t.Fatalf("the health of %s's instances: got %d %q", slug, response.StatusCode, body)
 	}
 	var checker struct {
 		Nodes []struct {
@@ -133,8 +139,8 @@ func (e *edge) healthOf(t *testing.T, slug application.Slug) map[int]string {
 			Status string `json:"status"`
 		} `json:"nodes"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&checker); err != nil {
-		t.Fatalf("the health of %s's instances: %d: %v", slug, response.StatusCode, err)
+	if err := json.Unmarshal([]byte(body), &checker); err != nil {
+		t.Fatalf("the health of %s's instances: %v in %q", slug, err, body)
 	}
 	health := map[int]string{}
 	for _, node := range checker.Nodes {
@@ -174,6 +180,21 @@ func callPath(slug application.Slug) string {
 	return "/" + string(slug) + "/api/v1/calls"
 }
 
+// reachedInARound sends a round of calls of s's deployable, each of which an instance of the
+// deployable must answer, and returns how many of them reached s.
+func reachedInARound(t *testing.T, edge *edge, s *stub) int {
+	t.Helper()
+	before := len(s.recorded())
+	for i := range callsPerWorkerRound {
+		got := edge.internalCall(t, http.MethodGet, callPath(s.slug), "")
+		if got.StatusCode != stubStatus || got.Header.Get(stubHeader) != string(s.slug) {
+			t.Fatalf("call %d of %s: got %d from %q: %q, want the answer of an instance of %[2]s",
+				i+1, s.slug, got.StatusCode, got.Header.Get(stubHeader), bodyOf(t, got))
+		}
+	}
+	return len(s.recorded()) - before
+}
+
 // untilEveryWorkerAvoids sends rounds of calls of s's deployable until a round reaches s no more,
 // and returns how many calls reached s meanwhile. A worker process starts the checks of an upstream
 // with its own first call of it, about a second later, and until then sends calls to every
@@ -181,14 +202,9 @@ func callPath(slug application.Slug) string {
 // of Edge's plan).
 func untilEveryWorkerAvoids(t *testing.T, edge *edge, s *stub) int {
 	t.Helper()
-	path := callPath(s.slug)
 	start := len(s.recorded())
 	within(t, activeCheckBound(t), "a round of calls that avoids the instance at port "+strconv.Itoa(s.port), func() bool {
-		before := len(s.recorded())
-		for range callsPerWorkerRound {
-			edge.internalCall(t, http.MethodGet, path, "")
-		}
-		return len(s.recorded()) == before
+		return reachedInARound(t, edge, s) == 0
 	})
 	return len(s.recorded()) - start
 }
@@ -214,7 +230,7 @@ func TestEdgeChecksNoInstanceOfADeployableBeforeItsFirstCall(t *testing.T) {
 	projects, billing := startStub(t, ca, "projects", "projects"), startStub(t, ca, "billing", "billing")
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{projects, billing}}.render(t))
 
-	edge.internalCall(t, http.MethodGet, "/billing/api/v1/calls", "")
+	edge.internalCall(t, http.MethodGet, callPath("billing"), "")
 	within(t, activeCheckBound(t), "a check of billing", billing.probed)
 
 	if projects.probed() || len(edge.healthOf(t, "projects")) != 0 {
@@ -234,17 +250,11 @@ func TestAnInstanceThatIsNotReadyReceivesNoCallOnceItsUpstreamWasChecked(t *test
 	notReady.notReady.Store(true)
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{ready, notReady}}.render(t))
 
-	edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", "")
+	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
 	untilHealth(t, edge, notReady, unhealthy)
 	t.Logf("while the workers started their checks, the instance that is not ready received %d calls", untilEveryWorkerAvoids(t, edge, notReady))
 
-	before := len(notReady.recorded())
-	for i := range callsPerWorkerRound {
-		if got := edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", ""); got.Header.Get(stubHeader) != "projects" {
-			t.Fatalf("call %d: got %d %q", i+1, got.StatusCode, bodyOf(t, got))
-		}
-	}
-	if got := len(notReady.recorded()) - before; got != 0 {
+	if got := reachedInARound(t, edge, notReady); got != 0 {
 		t.Errorf("the instance that is not ready received %d of %d calls once every worker checked it", got, callsPerWorkerRound)
 	}
 }
@@ -266,7 +276,7 @@ func TestAnInstanceThatStopsWithoutDrainingAnswers502UntilThePassiveCheckTakesIt
 	var badGateways, calls int
 	var lastBadGateway time.Duration
 	for answered := 0; answered < answeredInARow; calls++ {
-		switch got := edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", ""); got.StatusCode {
+		switch got := edge.internalCall(t, http.MethodGet, callPath("projects"), ""); got.StatusCode {
 		case http.StatusBadGateway:
 			badGateways, answered, lastBadGateway = badGateways+1, 0, time.Since(stopped)
 		case stubStatus:
@@ -301,7 +311,7 @@ func TestAnInstanceThatAnswers502ItselfIsTakenOutUntilTheActiveCheckFindsItReady
 
 	relaying.relaysFailure.Store(true)
 	within(t, activeCheckBound(t), "a call that the relaying instance answers", func() bool {
-		return edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", "").StatusCode == http.StatusBadGateway
+		return edge.internalCall(t, http.MethodGet, callPath("projects"), "").StatusCode == http.StatusBadGateway
 	})
 	if got := edge.healthOf(t, "projects")[relaying.port]; got != unhealthy {
 		t.Fatalf("after its own 502 the instance is reported %q, want %q", got, unhealthy)
@@ -324,7 +334,7 @@ func TestWhenNoInstanceIsReadyCallsReachEveryInstance(t *testing.T) {
 	first, second := startStub(t, ca, "projects", "projects"), startStub(t, ca, "projects", "projects")
 	second.notReady.Store(true)
 	edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{first, second}}.render(t))
-	edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", "")
+	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
 	untilHealth(t, edge, second, unhealthy)
 	untilEveryWorkerAvoids(t, edge, second)
 
@@ -332,7 +342,7 @@ func TestWhenNoInstanceIsReadyCallsReachEveryInstance(t *testing.T) {
 	untilHealth(t, edge, first, unhealthy)
 	before := []int{len(first.recorded()), len(second.recorded())}
 	for i := range callsPerWorkerRound {
-		if got := edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", ""); got.StatusCode != stubStatus {
+		if got := edge.internalCall(t, http.MethodGet, callPath("projects"), ""); got.StatusCode != stubStatus {
 			t.Fatalf("call %d: got %d %q, want the answer of an instance that is not ready", i+1, got.StatusCode, bodyOf(t, got))
 		}
 	}
@@ -359,7 +369,7 @@ func TestTheActiveCheckOfAnInstanceAtAnIPAddressVerifiesItUnderTheUpstreamsName(
 	current.apply(t, out)
 	edge.confirmed(t, out, edgeAddress, fixture.Revision)
 
-	edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", "")
+	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
 	untilHealth(t, edge, impostor, unhealthy)
 	within(t, activeCheckBound(t), "a check of the instance at "+current.stubsAt, right.probed)
 
@@ -387,7 +397,7 @@ func TestACallThatAnInstanceFailsIsNeverRetried(t *testing.T) {
 	const attempts = 10
 	for i := range attempts {
 		marker := "X-Call: " + strconv.Itoa(i)
-		if got := edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", "", marker).StatusCode; got != http.StatusBadGateway {
+		if got := edge.internalCall(t, http.MethodGet, callPath("projects"), "", marker).StatusCode; got != http.StatusBadGateway {
 			continue
 		}
 		if got := callsMarked(t, failing, marker); got != 1 {
@@ -458,7 +468,7 @@ func TestAConnectionWhosePeersCertificateDoesNotVerifyFailsOnBothLegs(t *testing
 			upstream := c.start(t, ca)
 			edge := startEdge(t, ca, setup{ca: ca, stubs: []*stub{upstream}}.render(t))
 
-			if got := edge.internalCall(t, http.MethodGet, "/projects/api/v1/calls", ""); got.StatusCode != http.StatusBadGateway {
+			if got := edge.internalCall(t, http.MethodGet, callPath("projects"), ""); got.StatusCode != http.StatusBadGateway {
 				t.Errorf("a call to an upstream with a certificate of %s: got %d %q, want 502", c.reason, got.StatusCode, bodyOf(t, got))
 			}
 			if recorded := upstream.recorded(); len(recorded) != 0 {

@@ -200,16 +200,23 @@ func TestWhenEveryInstanceHasTheWeight0CallsStillReachTheInstances(t *testing.T)
 }
 
 // R17 of Edge's plan, with section 07: a rendering changes the version of every upstream, and each
-// worker keeps the health that the checks found through it. So an instance that is not ready
-// receives no call right after a rendering, as before it. A worker that lost the health would send
-// it calls until its checks had counted their failures again.
-func TestARenderingKeepsTheHealthThatTheChecksFound(t *testing.T) {
+// worker then reconciles the targets of its checker with the upstream's instances on a timer of one
+// second. An instance at an IP address keeps its target and the health that the checks found, so
+// an instance that is not ready receives no call after a rendering, as before it. At a DNS name a
+// worker can add the instance again as healthy, depending on the timing of its timers, so the
+// scenario addresses its instances by IP (section 13). The reconcile gives no sign for a target
+// that it keeps, so the scenario calls until the active check's bound has passed, well past every
+// worker's reconcile.
+func TestARenderingKeepsTheHealthThatTheChecksFoundAtAnIPAddress(t *testing.T) {
 	t.Parallel()
 	ca := fixture.NewAuthority(t)
 	ready, notReady := startStub(t, ca, "projects", "projects"), startStub(t, ca, "projects", "projects")
 	installation := setup{ca: ca, stubs: []*stub{ready, notReady}}
 	out := installation.render(t)
 	edge := startEdge(t, ca, out)
+	installation.stubsAt = edge.hostGatewayIP(t)
+	installation.apply(t, out)
+	edge.confirmed(t, out, edgeAddress, fixture.Revision)
 	notReady.notReady.Store(true)
 	edge.internalCall(t, http.MethodGet, callPath("projects"), "")
 	untilHealth(t, edge, notReady, unhealthy)
@@ -218,11 +225,10 @@ func TestARenderingKeepsTheHealthThatTheChecksFound(t *testing.T) {
 	installation.revision = "1111111111111111111111111111111111111111"
 	installation.apply(t, out)
 	edge.confirmed(t, out, edgeAddress, installation.revision)
-	before := len(notReady.recorded())
-	for range callsPerWorkerRound {
-		edge.internalCall(t, http.MethodGet, callPath("projects"), "")
-	}
-	if reached := len(notReady.recorded()) - before; reached != 0 {
-		t.Errorf("%d of %d calls right after the rendering reached the instance that is not ready", reached, callsPerWorkerRound)
+	for round, deadline := 1, time.Now().Add(activeCheckBound(t)); time.Now().Before(deadline); round++ {
+		if reached := reachedInARound(t, edge, notReady); reached != 0 {
+			t.Fatalf("in round %d after the rendering %d of %d calls reached the instance that is not ready",
+				round, reached, callsPerWorkerRound)
+		}
 	}
 }

@@ -619,19 +619,34 @@ func (e *edge) logs(t *testing.T) string {
 // from version 5.19 on.
 func (e *edge) peakMemory(t *testing.T) int {
 	t.Helper()
-	code, reader, err := e.container.Exec(context.Background(), []string{"cat", "/sys/fs/cgroup/memory.peak"}, tcexec.Multiplexed())
+	code, output := e.runInContainer(t, "cat", "/sys/fs/cgroup/memory.peak")
+	peak, err := strconv.Atoi(strings.TrimSpace(output))
+	if code != 0 || err != nil {
+		t.Fatalf("the container's control group reports no peak of its memory: exit code %d: %s", code, output)
+	}
+	return peak
+}
+
+// runInContainerTimeout bounds how long a scenario waits for a command in an instance's container.
+// The commands are short reads, such as getent and cat, so it leaves room for a busy Docker host.
+const runInContainerTimeout = 10 * time.Second
+
+// runInContainer runs command in the instance's container, waits for it at most
+// runInContainerTimeout, and returns its exit code and its output. At the deadline the scenario
+// fails, while Docker lets the command run on.
+func (e *edge) runInContainer(t *testing.T, command ...string) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), runInContainerTimeout)
+	defer cancel()
+	code, reader, err := e.container.Exec(ctx, command, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v in the container: %v", command, err)
 	}
 	output, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peak, err := strconv.Atoi(strings.TrimSpace(string(output)))
-	if code != 0 || err != nil {
-		t.Fatalf("the container's control group reports no peak of its memory: exit code %d: %s", code, output)
-	}
-	return peak
+	return code, string(output)
 }
 
 // defaults are the values of the defaults file, which a scenario measures Edge against.
@@ -813,15 +828,8 @@ func refusedByEdge(response *http.Response) bool {
 // the host gateway, as its container resolves it.
 func (e *edge) hostGatewayIP(t *testing.T) string {
 	t.Helper()
-	code, reader, err := e.container.Exec(context.Background(), []string{"getent", "ahostsv4", hostGateway}, tcexec.Multiplexed())
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(output))
+	code, output := e.runInContainer(t, "getent", "ahostsv4", hostGateway)
+	fields := strings.Fields(output)
 	if code != 0 || len(fields) == 0 || net.ParseIP(fields[0]) == nil {
 		t.Fatalf("the container resolves no address for %s: exit code %d: %s", hostGateway, code, output)
 	}

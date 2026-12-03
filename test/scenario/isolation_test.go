@@ -30,15 +30,29 @@ var internalPathSpellings = []string{
 
 // internalRouteAndControlPaths are paths that reach something internal on another listener: the
 // internal routes of projects, of Identity and of Edge's fixed-response route, and the endpoints
-// of APISIX's control listener, Admin API, metrics export and status, some with a trailing slash
-// or encoded.
+// of APISIX's control listener, Admin API, metrics export and status. V11 sends each in every
+// spelling of spellingsOf.
 var internalRouteAndControlPaths = []string{
-	"/projects/api/v1/projects", "/projects/api/v1/projects/", "/%70rojects/api/v1/projects",
-	"/projects%2Fapi%2Fv1%2Fprojects", "/identity/internal/v1/back-channel-logout",
-	"/identity/internal/v1/authentication", "/edge/revision", "/edge/revision/", "/edge%2Frevision",
-	"/v1/routes", "/v1/routes/", "/v1%2Froutes", "/v1/healthcheck", "/v1/upstreams", "/v1/schema",
-	"/v1/plugins/reload", "/apisix/admin/routes", "/apisix%2Fadmin%2Froutes",
+	"/projects/api/v1/projects", "/identity/internal/v1/back-channel-logout",
+	"/identity/internal/v1/authentication", "/edge/revision", "/v1/routes", "/v1/healthcheck",
+	"/v1/upstreams", "/v1/schema", "/v1/plugins/reload", "/apisix/admin/routes",
 	"/apisix/prometheus/metrics", "/apisix/status", "/status", "/status/ready",
+}
+
+// spellingsOf are the spellings of target that V11 sends: as written, with a trailing slash, with
+// its first letter encoded, and, where it has more than one segment, with its inner slashes
+// encoded.
+func spellingsOf(target string) []string {
+	spellings := []string{target, target + "/", encodedFirstLetter(target)}
+	if strings.Count(target, "/") > 1 {
+		spellings = append(spellings, "/"+strings.ReplaceAll(target[1:], "/", "%2F"))
+	}
+	return spellings
+}
+
+// encodedFirstLetter is target with the letter after its leading slash percent-encoded.
+func encodedFirstLetter(target string) string {
+	return fmt.Sprintf("/%%%02X", target[1]) + target[2:]
 }
 
 // V11: from the external listener no request reaches a path under /internal, an internal route or
@@ -73,10 +87,12 @@ func TestNoRequestFromOutsideReachesAnythingInternal(t *testing.T) {
 				}
 			}
 			for _, path := range internalRouteAndControlPaths {
-				got := edge.rawGet(t, externalListener, path)
-				if authoring == nil && !refusedByEdge(got) || authoring != nil && got.Header.Get(stubHeader) != string(authoring.slug) {
-					t.Errorf("GET %s: got %d from %q: %q, want Edge's 404, or Authoring's answer where it serves",
-						path, got.StatusCode, got.Header.Get(stubHeader), bodyOf(t, got))
+				for _, spelling := range spellingsOf(path) {
+					got := edge.rawGet(t, externalListener, spelling)
+					if authoring == nil && !refusedByEdge(got) || authoring != nil && got.Header.Get(stubHeader) != string(authoring.slug) {
+						t.Errorf("GET %s: got %d from %q: %q, want Edge's 404, or Authoring's answer where it serves",
+							spelling, got.StatusCode, got.Header.Get(stubHeader), bodyOf(t, got))
+					}
 				}
 			}
 			if got := len(projects.recorded()); got != 0 {
@@ -133,12 +149,11 @@ func TestTheInternalListenerRefusesIdentitysAuthenticationEndpointInEverySpellin
 	identity := startIdentity(t, ca)
 	edge := startEdge(t, ca, setup{ca: ca, identityPort: identity.port}.render(t))
 	endpoint, slug := defaults(t).Identity.AuthenticationPath, "/"+string(application.IdentitySlug)
-	encodedFirstLetter := fmt.Sprintf("/%%%02X", endpoint[1]) + endpoint[2:]
 
 	for _, spelling := range []string{
 		slug + endpoint, slug + endpoint + "/", slug + endpoint + "/x", slug + endpoint + "?x=1",
 		slug + endpoint + ";x", slug + endpoint + "%3Bx", slug + strings.ToUpper(endpoint),
-		slug + strings.ReplaceAll(endpoint, "/", "%2F"), slug + encodedFirstLetter, slug + "/" + endpoint,
+		slug + strings.ReplaceAll(endpoint, "/", "%2F"), slug + encodedFirstLetter(endpoint), slug + "/" + endpoint,
 		slug + "/." + endpoint, slug + path.Dir(endpoint) + "/x/../" + path.Base(endpoint), slug + "/x/.." + endpoint,
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
