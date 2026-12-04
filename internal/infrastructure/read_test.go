@@ -21,7 +21,7 @@ func newInputs(t *testing.T) *fixture.Inputs {
 	in := fixture.NewInputs(t, fixture.NewAuthority(t), "10.0.0.5")
 	in.Fragment(t, "projects", `
 routes:
-  - {paths: [/api/v1/projects, /api/v1/projects/*], methods: [GET], auth: anonymous, traffic: transfer}
+  - {paths: [/api/v1/projects, /api/v1/projects/*], methods: [GET], auth: required, traffic: transfer}
 `)
 	in.Contract(t, "projects", "/api/v1/projects/{projectId}", "/api/v1/projects")
 	return in
@@ -55,7 +55,7 @@ routes:
 		}}},
 		{Slug: "projects", Routes: []application.FragmentRoute{{
 			Paths: []string{"/api/v1/projects", "/api/v1/projects/*"}, Methods: []string{"GET"},
-			Auth: application.AuthAnonymous, Traffic: application.TrafficTransfer,
+			Auth: application.AuthRequired, Traffic: application.TrafficTransfer,
 		}}},
 	}
 	if !reflect.DeepEqual(inputs.Fragments, want) {
@@ -169,6 +169,20 @@ routes:
 routes:
   - {paths: [/api/v1/projects], methods: [GET], auth: anonymous, traffic: websocket}
 `, true, "fragment projects: breaks the fragment schema: at /routes/0/auth: a WebSocket route cannot be anonymous"},
+		// Section 05: the transfer class limits each caller, and the authentication class each client
+		// address.
+		{"an anonymous transfer route", fragmentFile, `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], auth: anonymous, traffic: transfer}
+`, true, "fragment projects: breaks the fragment schema: at /routes/0/auth: a transfer route cannot be anonymous"},
+		{"an authentication route that requires an authenticated caller", fragmentFile, `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], auth: required, traffic: authentication}
+`, true, "fragment projects: breaks the fragment schema: at /routes/0: a route of the authentication class is anonymous"},
+		{"an authentication route that leaves auth to its default", fragmentFile, `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], traffic: authentication}
+`, true, "fragment projects: breaks the fragment schema: at /routes/0: a route of the authentication class is anonymous"},
 
 		{"a contract that is not YAML", "contracts/projects/openapi.yaml", "openapi: [", false,
 			filepath.Join("contracts", "projects", "openapi.yaml") + ": yaml:"},
@@ -273,4 +287,63 @@ func TestAMissingSecretFileIsAnErrorOfTheInputs(t *testing.T) {
 	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), infrastructure.ApplicationKeyFile) {
 		t.Errorf("got %v, want an error that names %s", err, infrastructure.ApplicationKeyFile)
 	}
+}
+
+// Section 05: the shared limits present Edge's password at Valkey, which is read when the instances
+// file lists Valkey, and only then.
+func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
+	withValkey := func(in *fixture.Inputs) {
+		in.Instances(t, application.Instances{
+			application.EdgeSlug:   {{Address: "10.0.0.5", Port: 9443, Weight: 1}},
+			application.ValkeySlug: {{Address: "127.0.0.1", Port: 6380, Weight: 1}},
+		})
+	}
+	t.Run("listed", func(t *testing.T) {
+		in := newInputs(t)
+		withValkey(in)
+		in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, "the password of edge\n")
+
+		inputs, err := read(in)
+
+		if err != nil || inputs.Secrets.ValkeyPassword != "the password of edge" {
+			t.Errorf("got %q and %v, want the password without its newline", inputs.Secrets.ValkeyPassword, err)
+		}
+	})
+	t.Run("not listed", func(t *testing.T) {
+		in := newInputs(t)
+		if err := os.Remove(filepath.Join(in.Dir, "secrets", infrastructure.ValkeyPasswordFile)); err != nil {
+			t.Fatal(err)
+		}
+
+		inputs, err := read(in)
+
+		if err != nil || inputs.Secrets.ValkeyPassword != "" {
+			t.Errorf("got %q and %v, want no password and no error", inputs.Secrets.ValkeyPassword, err)
+		}
+	})
+	for name, content := range map[string]string{"empty": "", "a newline alone": "\n", "two lines": "one\ntwo\n"} {
+		t.Run(name, func(t *testing.T) {
+			in := newInputs(t)
+			withValkey(in)
+			in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, content)
+
+			_, err := read(in)
+
+			var refusal *application.Refusal
+			if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), infrastructure.ValkeyPasswordFile) {
+				t.Errorf("got %v, want an error of the inputs that names %s", err, infrastructure.ValkeyPasswordFile)
+			}
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		in := newInputs(t)
+		withValkey(in)
+		if err := os.Remove(filepath.Join(in.Dir, "secrets", infrastructure.ValkeyPasswordFile)); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := read(in); err == nil || !strings.Contains(err.Error(), infrastructure.ValkeyPasswordFile) {
+			t.Errorf("got %v, want an error that names %s", err, infrastructure.ValkeyPasswordFile)
+		}
+	})
 }

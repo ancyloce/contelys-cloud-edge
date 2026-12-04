@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,29 +92,32 @@ func fragmentSchema() (*jsonschema.Schema, error) {
 	return compiler.Compile("fragment.schema.json")
 }
 
-// schemaFailure names the first place in the fragment that breaks the schema, and why: the
-// description of the definition under $defs that names forbidden content, or else the library's own
-// English wording.
+// schemaFailure names a place in the fragment that breaks the schema, and why: the first that
+// breaks a rule of the schema, with the description of the definition under $defs that names the
+// rule, or else the first place, with the library's own English wording. A rule within the
+// conditions of a route is reported after the condition that holds it, which names no rule.
 func schemaFailure(err error) string {
 	var validation *jsonschema.ValidationError
 	if !errors.As(err, &validation) {
 		return err.Error()
 	}
-	output := validation.BasicOutput()
-	for _, unit := range output.Errors {
-		if unit.Error != nil {
-			location := unit.InstanceLocation
-			if location == "" {
-				location = "/"
-			}
-			why := unit.Error.String()
-			if forbidden, found := forbiddenContent(unit.AbsoluteKeywordLocation); found {
-				why = forbidden
-			}
-			return fmt.Sprintf("at %s: %s", location, why)
+	first := ""
+	for _, unit := range validation.BasicOutput().Errors {
+		if unit.Error == nil {
+			continue
+		}
+		location := unit.InstanceLocation
+		if location == "" {
+			location = "/"
+		}
+		if forbidden, found := forbiddenContent(unit.AbsoluteKeywordLocation); found {
+			return fmt.Sprintf("at %s: %s", location, forbidden)
+		}
+		if first == "" {
+			first = fmt.Sprintf("at %s: %s", location, unit.Error.String())
 		}
 	}
-	return err.Error()
+	return cmp.Or(first, err.Error())
 }
 
 // forbiddenContent is the description of the definition under the fragment schema's $defs that a
