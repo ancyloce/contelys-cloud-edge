@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
+	"github.com/ancyloce/contelys-cloud-edge/internal/infrastructure"
 	"github.com/ancyloce/contelys-cloud-edge/test/fixture"
 )
 
@@ -343,8 +344,9 @@ keycloak:
 // ADR 0064: Edge's own template publishes three path families of Keycloak's application realm on
 // the authentication hostname, with HEAD on the link of an action email, and nothing else of
 // Keycloak. The routes are anonymous and carry what every external route carries: the request ID
-// and Strict-Transport-Security. The reserved headers, Authorization among them, are cleared on the
-// whole external listener, and no route clears the cookie, which Keycloak's pages depend on.
+// and Strict-Transport-Security, with the body limit and the timeouts of the authentication class
+// (section 05). The reserved headers, Authorization among them, are cleared on the whole external
+// listener, and no route clears the cookie, which Keycloak's pages depend on.
 func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing.T) {
 	in := newInputs(t)
 	withKeycloak(t, in)
@@ -365,7 +367,13 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 			"response-rewrite": map[string]any{"headers": map[string]any{"set": map[string]any{
 				"Strict-Transport-Security": "max-age=31536000",
 			}}},
+			"client-control": map[string]any{"max_body_size": 65536},
+			"limit-req": map[string]any{"rate": 300, "burst": 600, "key": "remote_addr", "rejected_code": 429,
+				"_meta": map[string]any{"priority": 2003}},
+			"limit-conn": map[string]any{"conn": 1000, "burst": 0, "default_conn_delay": 1, "key": "remote_addr",
+				"rejected_code": 429, "_meta": map[string]any{"priority": 2004}},
 		})
+		equal(t, "timeouts of "+name, route["timeout"], map[string]any{"connect": 2, "send": 10, "read": 10})
 	}
 	equal(t, "the published routes", published, []any{
 		[]any{"external.keycloak.c0c52b5aeff7", "keycloak GET /realms/contelys/protocol/openid-connect/auth",
@@ -385,6 +393,64 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 	equal(t, "upstream_host", upstream["upstream_host"], "keycloak")
 	equal(t, "tls", upstream["tls"], map[string]any{"verify": true})
 	equal(t, "retries", upstream["retries"], 0)
+}
+
+// withValkey lists Valkey in the instances file, beside the others, at the one address of the
+// shared limits, and writes Edge's password there.
+func withValkey(t *testing.T, in *fixture.Inputs) {
+	t.Helper()
+	withInstances(t, in, `
+valkey:
+  - {address: 127.0.0.1, port: 6380, weight: 1}
+`)
+	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), "the password of edge\n")
+}
+
+// Design section 05, with the values of the defaults file: every external route counts its
+// shared limit in Valkey with limit-count's redis policy, per caller by the limit key that
+// forward-auth sets and per client address on an anonymous route, the routes to Keycloak among
+// them. The limit reaches Valkey over TLS, verifies its certificate against the one name that
+// every Valkey certificate carries, presents Edge's user and password, waits 100 ms for Valkey,
+// lets requests pass while it cannot be reached and answers 429 over the limit. No other route has
+// a limit.
+func TestEveryExternalRouteCountsItsSharedLimitInValkeyOverVerifiedTLS(t *testing.T) {
+	in := newInputs(t)
+	withIdentity(t, in)
+	withKeycloak(t, in)
+	withValkey(t, in)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET, POST]}
+  - {paths: [/api/v1/projects/*], methods: [GET], auth: anonymous}
+`)
+
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	limit := func(count int, key string) map[string]any {
+		return map[string]any{
+			"count": count, "time_window": 60, "key": key, "key_type": "var", "rejected_code": 429,
+			"policy": "redis", "allow_degradation": true,
+			"redis_host": "127.0.0.1", "redis_port": 6380, "redis_username": "edge", "redis_password": "the password of edge",
+			"redis_timeout": 100, "redis_ssl": true, "redis_ssl_verify": true, "redis_server_name": "valkey",
+		}
+	}
+	authenticated := file.routeWithURIs(t, "/api/v1/projects")
+	plugins := authenticated["plugins"].(map[string]any)
+	equal(t, "per-caller limit", plugins["limit-count"], limit(600, "http_x_contelys_limit_key"))
+	equal(t, "body limit", plugins["client-control"], map[string]any{"max_body_size": 8388608})
+	equal(t, "timeouts", authenticated["timeout"], map[string]any{"connect": 2, "send": 30, "read": 30})
+	anonymous := file.routeWithURIs(t, "/api/v1/projects/*")["plugins"].(map[string]any)
+	equal(t, "per-address limit", anonymous["limit-count"], limit(6000, "remote_addr"))
+	keycloak := file.routeWithURIs(t, "/resources/*")["plugins"].(map[string]any)
+	equal(t, "Keycloak's per-address limit", keycloak["limit-count"], limit(1500, "remote_addr"))
+
+	for _, route := range file.items(t, "routes") {
+		plugins, _ := route["plugins"].(map[string]any)
+		_, limited := plugins["limit-count"]
+		if external := route["host"] != nil; limited != external {
+			t.Errorf("%s: shared limit %v, external %v", route["name"], limited, external)
+		}
+	}
 }
 
 // Keycloak is an infrastructure product of the installation. An instances file without it, as the
@@ -459,10 +525,12 @@ routes:
 
 func TestTheSameInputsGiveByteIdenticalFiles(t *testing.T) {
 	in := newInputs(t)
+	withIdentity(t, in)
+	withValkey(t, in)
 	in.Fragment(t, "projects", `
 routes:
   - {paths: [/api/v1/projects/*], methods: [GET], auth: anonymous}
-  - {paths: [/api/v1/projects], methods: [POST, GET], auth: anonymous, traffic: transfer}
+  - {paths: [/api/v1/projects], methods: [POST, GET], traffic: transfer}
 `)
 	in.Fragment(t, "authoring", `
 routes:
