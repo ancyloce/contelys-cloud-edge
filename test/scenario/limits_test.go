@@ -87,7 +87,7 @@ func isClientAddress(value string) bool { return net.ParseIP(value) != nil }
 // the others, the stub Identity in the test process answered some calls after forward-auth's
 // timeout, which Edge answers with 503 (2026-12-03).
 func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
-	env := startEnvironment(t, options{limited: true})
+	env := startEnvironment(t, options{})
 	values := defaults(t)
 	group, perCaller := values.GroupBehindOneAddress, values.TrafficClasses.API.PerCallerRequestsPerWindow
 	each := perCaller/group + 1
@@ -195,7 +195,7 @@ func countOf(statuses []int, status int) int {
 // the client its limit and what remains of it, in the headers that APISIX sends by default.
 func TestAClientsOwnLimitKeyChangesNoLimit(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{limited: true})
+	env := startEnvironment(t, options{})
 	own := http.Header{limitKeyHeader(t): {"the-clients-own-limit-key"}}
 	signedInWithOwn := own.Clone()
 	signedInWithOwn.Set("Cookie", signedIn)
@@ -229,7 +229,7 @@ func TestAClientsOwnLimitKeyChangesNoLimit(t *testing.T) {
 // one address would share a budget. The client's own key does not take the place of Identity's.
 func TestWithoutTheLimitKeyThePerCallerLimitCountsByTheClientAddress(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{limited: true})
+	env := startEnvironment(t, options{})
 	env.identity.answers(identityAnswer{status: http.StatusOK, withoutLimitKey: true})
 
 	header := http.Header{"Cookie": {signedIn}, limitKeyHeader(t): {"the-clients-own-limit-key"}}
@@ -250,7 +250,7 @@ func TestWithoutTheLimitKeyThePerCallerLimitCountsByTheClientAddress(t *testing.
 // is matched, so the condition reads none, and the limit counts by the key that forward-auth set.
 func TestThePerCallerLimitReadsTheKeyThatForwardAuthSetAfterARouteConditionReadTheHeader(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{limited: true, edit: func(out string) {
+	env := startEnvironment(t, options{edit: func(out string) {
 		editRendered(t, out, func(file map[string]any) {
 			// The condition reads the variable that the per-caller limit counts by.
 			route := renderedRoute(t, file, projectsRoutes)
@@ -388,7 +388,7 @@ func TestTheLimitersSentinelPolicyHasNoSettingForTLS(t *testing.T) {
 // rendered route carries an explicit id.
 func TestACounterFollowsItsRoutesIDAndItsLimitsSettings(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{limited: true})
+	env := startEnvironment(t, options{})
 	counted := func(t *testing.T) map[string]int {
 		t.Helper()
 		if got := env.signedInRequest(t).StatusCode; got != stubStatus {

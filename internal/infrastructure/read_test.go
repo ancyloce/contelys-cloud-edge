@@ -290,17 +290,10 @@ func TestAMissingSecretFileIsAnErrorOfTheInputs(t *testing.T) {
 }
 
 // Section 05: the shared limits present Edge's password at Valkey, which is read when the instances
-// file lists Valkey, and only then.
+// file lists Valkey, and only then, so that the renderer refuses a file without Valkey for that.
 func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
-	withValkey := func(in *fixture.Inputs) {
-		in.Instances(t, application.Instances{
-			application.EdgeSlug:   {{Address: "10.0.0.5", Port: 9443, Weight: 1}},
-			application.ValkeySlug: {{Address: "127.0.0.1", Port: 6380, Weight: 1}},
-		})
-	}
 	t.Run("listed", func(t *testing.T) {
 		in := newInputs(t)
-		withValkey(in)
 		in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, "the password of edge\n")
 
 		inputs, err := read(in)
@@ -311,6 +304,7 @@ func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
 	})
 	t.Run("not listed", func(t *testing.T) {
 		in := newInputs(t)
+		in.Instances(t, application.Instances{application.EdgeSlug: {{Address: "10.0.0.5", Port: 9443, Weight: 1}}})
 		if err := os.Remove(filepath.Join(in.Dir, "secrets", infrastructure.ValkeyPasswordFile)); err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +318,6 @@ func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
 	for name, content := range map[string]string{"empty": "", "a newline alone": "\n", "two lines": "one\ntwo\n"} {
 		t.Run(name, func(t *testing.T) {
 			in := newInputs(t)
-			withValkey(in)
 			in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, content)
 
 			_, err := read(in)
@@ -337,7 +330,6 @@ func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
 	}
 	t.Run("missing", func(t *testing.T) {
 		in := newInputs(t)
-		withValkey(in)
 		if err := os.Remove(filepath.Join(in.Dir, "secrets", infrastructure.ValkeyPasswordFile)); err != nil {
 			t.Fatal(err)
 		}

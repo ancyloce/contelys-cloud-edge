@@ -63,9 +63,7 @@ func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 		values.connections = values.uploadConnections
 	}
 	rendered.Plugins["limit-req"], rendered.Plugins["limit-conn"] = localFloodLimits(in.Defaults.LocalFlood, values)
-	if limit, limited := sharedLimit(in, values, auth); limited {
-		rendered.Plugins["limit-count"] = limit
-	}
+	rendered.Plugins["limit-count"] = sharedLimit(in, values, auth)
 	return rendered
 }
 
@@ -94,13 +92,9 @@ const clientAddress = "remote_addr"
 // limit reaches Valkey over TLS at the one address of the instances file, verifies Valkey's
 // certificate against the trust store of config.yaml and the one name that every Valkey
 // certificate carries, and presents Edge's user and password. While Valkey cannot be reached the
-// limit lets requests pass, and a request over it is answered 429. Without Valkey in the instances
-// file no route has a shared limit.
-func sharedLimit(in Inputs, values classValues, auth Auth) (LimitCount, bool) {
-	valkey := in.Instances[ValkeySlug]
-	if len(valkey) == 0 {
-		return LimitCount{}, false
-	}
+// limit lets requests pass, and a request over it is answered 429.
+func sharedLimit(in Inputs, values classValues, auth Auth) LimitCount {
+	valkey := in.Instances[ValkeySlug][0]
 	count, key := values.perAddress, clientAddress
 	if auth == AuthRequired {
 		count, key = values.perCaller, headerVariable(in.Defaults.Identity.LimitKeyHeader)
@@ -113,15 +107,15 @@ func sharedLimit(in Inputs, values classValues, auth Auth) (LimitCount, bool) {
 		RejectedCode:     http.StatusTooManyRequests,
 		Policy:           "redis",
 		AllowDegradation: true,
-		RedisHost:        valkey[0].Address,
-		RedisPort:        valkey[0].Port,
+		RedisHost:        valkey.Address,
+		RedisPort:        valkey.Port,
 		RedisUsername:    string(EdgeSlug),
 		RedisPassword:    in.Secrets.ValkeyPassword,
 		RedisTimeout:     values.shared.ValkeyTimeoutMS,
 		RedisSSL:         true,
 		RedisSSLVerify:   true,
 		RedisServerName:  string(ValkeySlug),
-	}, true
+	}
 }
 
 // headerVariable is the nginx variable that holds a request header, such as

@@ -128,14 +128,17 @@ type Inputs struct {
 }
 
 // NewInputs writes a complete set of inputs into a temporary directory: an instances file with one
-// Edge instance at edgeAddress, an installation file without load-balancer addresses, empty
-// directories of fragments and of contracts, a certificate for each of the two public hostnames,
-// Edge's own certificate for the name edge, and the trust store, all from ca, and a password of
-// Edge's at Valkey.
+// Edge instance at edgeAddress and Valkey, which every installation has, an installation file
+// without load-balancer addresses, empty directories of fragments and of contracts, a certificate
+// for each of the two public hostnames, Edge's own certificate for the name edge, and the trust
+// store, all from ca, and a password of Edge's at Valkey.
 func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	t.Helper()
 	in := &Inputs{Dir: t.TempDir()}
-	in.Instances(t, application.Instances{application.EdgeSlug: {{Address: edgeAddress, Port: 9443, Weight: 1}}})
+	in.Instances(t, application.Instances{
+		application.EdgeSlug:   {{Address: edgeAddress, Port: 9443, Weight: 1}},
+		application.ValkeySlug: {{Address: "127.0.0.1", Port: 6380, Weight: 1}},
+	})
 	in.Installation(t)
 	for _, dir := range []string{"fragments", "contracts"} {
 		if err := os.MkdirAll(filepath.Join(in.Dir, dir), 0o755); err != nil {
@@ -152,7 +155,7 @@ func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeCertificateFile), string(certificate))
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeKeyFile), string(key))
 	in.Write(t, filepath.Join("secrets", infrastructure.TrustStoreFile), string(ca.PEM))
-	// Edge's password at Valkey, which the renderer reads when the instances file lists Valkey.
+	// Edge's password at Valkey.
 	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), rand.Text()+"\n")
 	return in
 }
