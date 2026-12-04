@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +22,13 @@ import (
 const (
 	sessionCookie = "__Host-session"
 	signedIn      = sessionCookie + "=the-signed-in-session"
+	// aUsersCookiePrefix begins the cookie of a session of one user of a group, each of whom the stub
+	// Identity knows as signed in with a limit key of their own.
+	aUsersCookiePrefix = sessionCookie + "=the-session-of-user-"
 )
+
+// signedInAs is the session cookie of user n of a group of users behind one client address.
+func signedInAs(n int) string { return aUsersCookiePrefix + strconv.Itoa(n) }
 
 // requiredOfEdge are the headers that Identity's contract requires on every call, which Edge always
 // sends, each with the largest size that the contract gives it, where it gives one.
@@ -136,13 +143,17 @@ func (s *identityStub) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	key, known := s.limitKeyOf(r.Header.Get("Cookie"))
 	status, selected := answer.status, answer.status != 0
 	if !selected {
 		status = http.StatusOK
-		if r.Header.Get("Cookie") != signedIn {
+		if !known {
 			status = http.StatusUnauthorized
 			w.Header().Set("WWW-Authenticate", "Session")
 		}
+	}
+	if !known {
+		key = s.limitKey()
 	}
 	time.Sleep(answer.after)
 	// The contract issues the two with a 200 alone. A faulty Identity might attach them to any status.
@@ -151,7 +162,7 @@ func (s *identityStub) handle(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Authorization", "Bearer "+s.issue())
 	}
 	if issuesCredentials && !answer.withoutLimitKey {
-		w.Header().Set(s.values.LimitKeyHeader, s.limitKey())
+		w.Header().Set(s.values.LimitKeyHeader, key)
 	}
 	for name, values := range answer.header {
 		w.Header()[name] = values
@@ -205,8 +216,24 @@ func (s *identityStub) issue() string {
 // limitKey is the limit key of the signed-in session, in the form of the contract and of the
 // largest size that it allows.
 func (s *identityStub) limitKey() string {
-	const key = "limit-key-of-the-signed-in-session-"
-	return key + strings.Repeat("k", s.values.LimitKeyMaxBytes-len(key))
+	key, _ := s.limitKeyOf(signedIn)
+	return key
+}
+
+// limitKeyOf is the limit key of the session that cookie names, of the largest size that the
+// contract allows, and whether the session is signed in: the one signed-in session, or the session
+// of a user of a group.
+func (s *identityStub) limitKeyOf(cookie string) (string, bool) {
+	var key string
+	switch user, isUser := strings.CutPrefix(cookie, aUsersCookiePrefix); {
+	case cookie == signedIn:
+		key = "limit-key-of-the-signed-in-session-"
+	case isUser && user != "":
+		key = "limit-key-of-user-" + user + "-"
+	default:
+		return "", false
+	}
+	return key + strings.Repeat("k", s.values.LimitKeyMaxBytes-len(key)), true
 }
 
 // issued reports whether authorization is the header of a request with an internal token that this

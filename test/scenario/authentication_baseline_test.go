@@ -39,7 +39,7 @@ func editLoopback(t *testing.T, edit func(route, upstream map[string]any)) func(
 // least the size of Identity's answer.
 func TestWithoutTheFixedBodyForwardAuthRelaysIdentitysBodyAndReadsAllOfItIntoMemory(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, editLoopback(t, func(route, _ map[string]any) { delete(route, "plugins") }))
+	env := startEnvironment(t, options{edit: editLoopback(t, func(route, _ map[string]any) { delete(route, "plugins") })})
 	env.settle(t)
 
 	response := env.edge.get(t, externalListener, "/api/v1/projects", nil)
@@ -87,9 +87,9 @@ func TestTheFixedBodyEndsIdentitysAnswerAtItsFirstChunk(t *testing.T) {
 // scenario takes away (Edge ADR 0006).
 func TestWithoutItsConditionTheFixedBodyFollowsAnAnswerWithoutABodyAndTheCallFails(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, editLoopback(t, func(route, _ map[string]any) {
+	env := startEnvironment(t, options{edit: editLoopback(t, func(route, _ map[string]any) {
 		delete(route["plugins"].(map[string]any)["response-rewrite"].(map[string]any), "vars")
-	}))
+	})})
 
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
 		env.identity.answers(identityAnswer{status: status})
@@ -109,9 +109,9 @@ func TestWithoutItsConditionTheFixedBodyFollowsAnAnswerWithoutABodyAndTheCallFai
 func TestALoopbackConnectTimeoutBelowForwardAuthsGivesTheCaller504(t *testing.T) {
 	t.Parallel()
 	timeout := defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS.Duration()
-	env := startAuthenticatedWith(t, editLoopback(t, func(_, upstream map[string]any) {
+	env := startEnvironment(t, options{edit: editLoopback(t, func(_, upstream map[string]any) {
 		upstream["timeout"].(map[string]any)["connect"] = (timeout / 2).Seconds()
-	}))
+	})})
 	env.identityProxy.inject(answersNothing, 0)
 
 	started := time.Now()
@@ -131,7 +131,7 @@ func TestALoopbackConnectTimeoutBelowForwardAuthsGivesTheCaller504(t *testing.T)
 // so every external route carries the plugin.
 func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, func(out string) {
+	env := startEnvironment(t, options{edit: func(out string) {
 		editRendered(t, out, func(file map[string]any) {
 			for _, item := range file["routes"].([]any) {
 				if plugins, hasPlugins := item.(map[string]any)["plugins"].(map[string]any); hasPlugins {
@@ -139,7 +139,7 @@ func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing
 				}
 			}
 		})
-	})
+	}})
 
 	if got := env.signedInRequest(t).StatusCode; got != http.StatusServiceUnavailable {
 		t.Errorf("got %d, want Identity's 503", got)
@@ -158,11 +158,11 @@ func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing
 // and answers every request of a route that needs an authenticated caller with status_on_error.
 func TestAnUnknownHTTPClientOfForwardAuthRefusesEveryAuthenticatedRequest(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, func(out string) {
+	env := startEnvironment(t, options{edit: func(out string) {
 		editConfig(t, out, func(config map[string]any) {
 			config["plugin_attr"].(map[string]any)["forward-auth"] = map[string]any{"http_client": "no-such-client"}
 		})
-	})
+	}})
 
 	for range 2 {
 		if got := env.signedInRequest(t).StatusCode; got != http.StatusServiceUnavailable {

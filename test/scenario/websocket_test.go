@@ -26,10 +26,17 @@ const liveEditing = "/api/v1/collaboration/documents/42"
 // handshake that Edge or a stub refuses returns its answer with the error.
 func (e *edge) dial(t *testing.T, path string, header http.Header) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
+	return dialWith(t, e.client(t, externalListener), path, header)
+}
+
+// dialWith is dial with a client of the external listener that the scenario created beforehand,
+// for handshakes that it sends from several goroutines at once.
+func dialWith(t *testing.T, client *http.Client, path string, header http.Header) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	conn, response, err := websocket.Dial(ctx, "wss://"+fixture.ApplicationHostname+path, &websocket.DialOptions{
-		HTTPClient: e.client(t, externalListener),
+		HTTPClient: client,
 		HTTPHeader: header,
 	})
 	if conn != nil {
@@ -69,7 +76,7 @@ func withAShortIdleTimeout(t *testing.T) func(out string) {
 // upgraded connection.
 func TestLiveEditingConnectsWithTheSessionCookieIdlesOutAndReconnects(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, withAShortIdleTimeout(t))
+	env := startEnvironment(t, options{edit: withAShortIdleTimeout(t)})
 	header := http.Header{"Cookie": {signedIn}, "Origin": {applicationOrigin}}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -189,10 +196,10 @@ func TestAHandshakeFromAnotherOriginFindsNoRoute(t *testing.T) {
 // this scenario writes the covering route into the rendered file by hand.
 func TestARouteThatCoversAWebSocketRoutesPathTakesAHandshakeFromAnotherOrigin(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticatedWith(t, func(out string) {
+	env := startEnvironment(t, options{edit: func(out string) {
 		addRoute(t, out, map[string]any{"id": "covering", "name": "covering", "uri": "/api/v1/collaboration/*", "methods": []string{"GET"},
 			"upstream_id": "projects", "vars": [][]any{{"server_port", "==", portOf(externalListener)}}})
-	})
+	}})
 
 	_, response, err := env.edge.dial(t, liveEditing, http.Header{"Cookie": {signedIn}, "Origin": {"https://elsewhere.example.test"}})
 

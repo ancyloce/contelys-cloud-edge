@@ -423,6 +423,9 @@ type setup struct {
 	stubsAt string
 	// edgeIssuer, when set, issues Edge's own certificate for the name edge in the place of ca.
 	edgeIssuer *fixture.Authority
+	// valkey, when set, is the Valkey in which Edge's shared limits count, which the container
+	// reaches through the host gateway. Without it the installation has no shared limits.
+	valkey *valkey
 }
 
 // render writes the inputs and renders them with the edge command, whose trial load starts the
@@ -461,6 +464,10 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 	}
 	if s.keycloakPort != 0 {
 		instances[application.KeycloakSlug] = []application.Instance{{Address: hostGateway, Port: s.keycloakPort, Weight: 1}}
+	}
+	if s.valkey != nil {
+		instances[application.ValkeySlug] = []application.Instance{{Address: hostGateway, Port: s.valkey.port, Weight: 1}}
+		in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), s.valkey.password+"\n")
 	}
 	in.Instances(t, instances)
 	in.Installation(t, s.loadBalancerAddresses...)
