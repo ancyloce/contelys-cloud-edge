@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -30,6 +31,9 @@ const (
 	// place in the container, and the renderer checks that it holds a certificate and hands it to
 	// the instance of the trial load.
 	TrustStoreFile = "ca.crt"
+	// ValkeyPasswordFile is the password of Edge's user at Valkey, which the shared limits present
+	// (section 05). It is read only when the instances file lists Valkey.
+	ValkeyPasswordFile = "valkey.password"
 )
 
 // Files reads the inputs from files and writes the outputs to files.
@@ -62,6 +66,11 @@ func (Files) Read(req application.Request) (application.Inputs, error) {
 	if err != nil {
 		return application.Inputs{}, err
 	}
+	if len(instances[application.ValkeySlug]) > 0 {
+		if secrets.ValkeyPassword, err = readValkeyPassword(req.Secrets); err != nil {
+			return application.Inputs{}, err
+		}
+	}
 	return application.Inputs{
 		Defaults:     defaults,
 		Instances:    instances,
@@ -85,6 +94,20 @@ func decodeStrict(path string, v any) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
+}
+
+// readValkeyPassword reads the password of Edge's user at Valkey: one line, which a newline may
+// end.
+func readValkeyPassword(dir string) (string, error) {
+	content, err := os.ReadFile(filepath.Join(dir, ValkeyPasswordFile))
+	if err != nil {
+		return "", err
+	}
+	password := strings.TrimSuffix(string(content), "\n")
+	if password == "" || strings.ContainsAny(password, "\r\n") {
+		return "", fmt.Errorf("%s: the password of Edge's user at Valkey is one line that is not empty", ValkeyPasswordFile)
+	}
+	return password, nil
 }
 
 func readSecrets(dir string, installation application.Installation) (application.Secrets, error) {

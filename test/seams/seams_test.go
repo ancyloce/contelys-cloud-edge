@@ -51,9 +51,11 @@ var testTools = []string{
 // ownImage is Edge's own image, which the target image builds, so it carries no digest.
 const ownImage = "contelys/edge"
 
-// images are the repositories of the other images that a scenario may start: Keycloak (ticket 11).
+// images are the repositories of the other images that a scenario may start: Keycloak (ticket 11)
+// and Valkey, in which the shared limits count (ticket 16).
 var images = []string{
 	"quay.io/keycloak/keycloak",
+	"valkey/valkey",
 }
 
 // root is the module's directory, as seen from this package.

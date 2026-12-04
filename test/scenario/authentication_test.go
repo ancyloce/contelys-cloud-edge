@@ -45,26 +45,51 @@ routes:
 // stands in for Collaboration. It holds an Edge instance, a stub Identity, stubs of projects and
 // of Collaboration that refuse a request without an internal token of that Identity, and a stub of
 // Authoring. Edge reaches Identity through identityProxy and projects through the proxy of its
-// stub, each of which injects failures.
+// stub, each of which injects failures. With Valkey, Edge's shared limits count in it, and with a
+// stub in Keycloak's place Edge publishes the routes to Keycloak.
 type authenticated struct {
 	identity      *identityStub
 	identityProxy *faultProxy
 	projects      *stub
 	authoring     *stub
 	collaboration *stub
+	keycloak      *stub
 	edge          *edge
+	valkey        *valkey
+	// out holds the rendered files that the instance mounts.
+	out string
 }
 
 func startAuthenticated(t *testing.T) authenticated {
 	t.Helper()
-	return startAuthenticatedWith(t, func(string) {})
+	return startEnvironment(t, options{})
 }
 
-// startAuthenticatedWith starts the environment after edit changed the rendered files in out, for a
-// scenario that shows what APISIX does without one of Edge's settings.
-func startAuthenticatedWith(t *testing.T, edit func(out string)) authenticated {
+// options choose what the environment holds beside its fixed part.
+type options struct {
+	// limited adds Valkey, which presents a certificate of the scenario's authority for the name
+	// valkey, as every Valkey instance does.
+	limited bool
+	// keycloak adds a stub in Keycloak's place, for which Edge renders the routes to Keycloak.
+	keycloak bool
+	// edit, when set, changes the rendered files in out before Edge starts.
+	edit func(out string)
+}
+
+// startEnvironment starts the environment with what the options choose.
+func startEnvironment(t *testing.T, o options) authenticated {
 	t.Helper()
 	ca := fixture.NewAuthority(t)
+	var shared *valkey
+	if o.limited {
+		shared = startValkey(t, ca, string(application.ValkeySlug))
+	}
+	var keycloak *stub
+	keycloakPort := 0
+	if o.keycloak {
+		keycloak = startStub(t, ca, application.KeycloakSlug, string(application.KeycloakSlug))
+		keycloakPort = keycloak.port
+	}
 	identity := startIdentity(t, ca)
 	identityProxy := startFaultProxy(t, identity.port)
 	projects := startStubVerifying(t, ca, "projects", "projects", identity)
@@ -79,11 +104,14 @@ func startAuthenticatedWith(t *testing.T, edit func(out string)) authenticated {
 			application.IdentitySlug:  identityFragment,
 			"collaboration":           collaborationFragment,
 		},
+		valkey: shared, keycloakPort: keycloakPort,
 	}.render(t)
-	edit(out)
+	if o.edit != nil {
+		o.edit(out)
+	}
 	return authenticated{
 		identity: identity, identityProxy: identityProxy, projects: projects, authoring: authoring, collaboration: collaboration,
-		edge: startEdge(t, ca, out),
+		keycloak: keycloak, edge: startEdge(t, ca, out), valkey: shared, out: out,
 	}
 }
 

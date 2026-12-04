@@ -130,7 +130,8 @@ type Inputs struct {
 // NewInputs writes a complete set of inputs into a temporary directory: an instances file with one
 // Edge instance at edgeAddress, an installation file without load-balancer addresses, empty
 // directories of fragments and of contracts, a certificate for each of the two public hostnames,
-// Edge's own certificate for the name edge, and the trust store, all from ca.
+// Edge's own certificate for the name edge, and the trust store, all from ca, and a password of
+// Edge's at Valkey.
 func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	t.Helper()
 	in := &Inputs{Dir: t.TempDir()}
@@ -151,6 +152,8 @@ func NewInputs(t testing.TB, ca *Authority, edgeAddress string) *Inputs {
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeCertificateFile), string(certificate))
 	in.Write(t, filepath.Join("secrets", infrastructure.EdgeKeyFile), string(key))
 	in.Write(t, filepath.Join("secrets", infrastructure.TrustStoreFile), string(ca.PEM))
+	// Edge's password at Valkey, which the renderer reads when the instances file lists Valkey.
+	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), rand.Text()+"\n")
 	return in
 }
 

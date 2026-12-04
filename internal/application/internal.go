@@ -7,11 +7,11 @@ import (
 )
 
 // deployables are the slugs of the instances file that name a deployable, in order: every slug but
-// Edge's own and Keycloak's, which is an infrastructure product.
+// Edge's own, and Keycloak's and Valkey's, which are infrastructure products.
 func deployables(instances Instances) []Slug {
 	var slugs []Slug
 	for _, slug := range slices.Sorted(maps.Keys(instances)) {
-		if slug != EdgeSlug && slug != KeycloakSlug {
+		if slug != EdgeSlug && slug != KeycloakSlug && slug != ValkeySlug {
 			slugs = append(slugs, slug)
 		}
 	}
@@ -26,7 +26,6 @@ func deployables(instances Instances) []Slug {
 func internalRoute(in Inputs, slug Slug) Route {
 	prefix := "/" + string(slug)
 	paths := []string{prefix + "/*"}
-	api := in.Defaults.TrafficClasses.API.UpstreamTimeoutsMS
 	route := Route{
 		ID:         routeID(internalListener, slug, paths, nil),
 		Name:       routeName(slug, paths, nil),
@@ -36,7 +35,7 @@ func internalRoute(in Inputs, slug Slug) Route {
 		Plugins: map[string]any{"proxy-rewrite": ProxyRewrite{
 			RegexURI: []string{"^" + regexp.QuoteMeta(prefix) + "/(.*)", "/$1"},
 		}},
-		Timeout: timeouts(api.Connect.Duration(), api.Send.Duration(), api.Read.Duration()),
+		Timeout: in.Defaults.TrafficClasses.API.UpstreamTimeoutsMS.rendered(),
 	}
 	if slug == IdentitySlug {
 		// Only Edge reaches Identity's authentication endpoint, through its loopback listener

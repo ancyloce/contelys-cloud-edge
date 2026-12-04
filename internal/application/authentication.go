@@ -70,12 +70,11 @@ var withABody = [][]any{
 // class and lie above forward-auth's, so that forward-auth gives up first and a slow Identity gives
 // 503 and never 504.
 func loopbackUpstream(in Inputs, instances []Instance) Upstream {
-	loopback := in.Defaults.TrafficClasses.Authentication.LoopbackTimeoutsMS
 	rendered := deployableUpstream(in, IdentitySlug, instances)
 	rendered.ID = loopbackUpstreamID
 	rendered.Name = loopbackUpstreamID
 	rendered.TLS.ClientCert = in.Secrets.EdgeCertificate
 	rendered.TLS.ClientKey = in.Secrets.EdgeKey
-	rendered.Timeout = timeouts(loopback.Connect.Duration(), loopback.Send.Duration(), loopback.Read.Duration())
+	rendered.Timeout = in.Defaults.TrafficClasses.Authentication.LoopbackTimeoutsMS.rendered()
 	return rendered
 }

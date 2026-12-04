@@ -126,11 +126,12 @@ func TestEveryRenderedRouteAndUpstreamIsLoaded(t *testing.T) {
 	ca := fixture.NewAuthority(t)
 	projects := startStub(t, ca, "projects", "projects")
 	authoring := startStub(t, ca, "authoring", "authoring")
-	out := setup{ca: ca, stubs: []*stub{projects, authoring}, fragments: map[application.Slug]string{
+	identity := startIdentity(t, ca)
+	out := setup{ca: ca, stubs: []*stub{projects, authoring}, identityPort: identity.port, fragments: map[application.Slug]string{
 		"projects": `
 routes:
   - {paths: [/api/v1/projects, /api/v1/projects/*], methods: [GET, POST], auth: anonymous}
-  - {paths: [/api/v1/project-templates], methods: [GET], auth: anonymous, traffic: transfer}
+  - {paths: [/api/v1/project-templates], methods: [GET, PUT], traffic: transfer}
 `,
 		"authoring": `
 routes:

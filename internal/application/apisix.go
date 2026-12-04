@@ -163,6 +163,74 @@ func timeouts(connect, send, read time.Duration) *Timeouts {
 	return &Timeouts{Connect: connect.Seconds(), Send: send.Seconds(), Read: read.Seconds()}
 }
 
+// rendered renders the timeouts of the defaults file in APISIX's seconds.
+func (t TimeoutsMS) rendered() *Timeouts {
+	return timeouts(t.Connect.Duration(), t.Send.Duration(), t.Read.Duration())
+}
+
+// LimitCount is the configuration of the built-in limit-count plugin, which Edge renders only as a
+// shared limit: with its redis policy, whose counters every Edge instance shares in Valkey (section
+// 05). APISIX ties each counter to the route's id and to these settings, so a change of them
+// starts the route's counters anew.
+type LimitCount struct {
+	Count int `yaml:"count"`
+	// TimeWindow is the window over which the limit counts.
+	TimeWindow Seconds `yaml:"time_window"`
+	// Key names the variable whose value the limit counts by. Where it is empty, the plugin counts by
+	// the client address.
+	Key              string `yaml:"key"`
+	KeyType          string `yaml:"key_type"`
+	RejectedCode     int    `yaml:"rejected_code"`
+	Policy           string `yaml:"policy"`
+	AllowDegradation bool   `yaml:"allow_degradation"`
+	RedisHost        string `yaml:"redis_host"`
+	RedisPort        int    `yaml:"redis_port"`
+	RedisUsername    string `yaml:"redis_username"`
+	RedisPassword    string `yaml:"redis_password"`
+	// RedisTimeout bounds connecting to Valkey, sending to it and reading from it, each on its own.
+	RedisTimeout    Milliseconds `yaml:"redis_timeout"`
+	RedisSSL        bool         `yaml:"redis_ssl"`
+	RedisSSLVerify  bool         `yaml:"redis_ssl_verify"`
+	RedisServerName string       `yaml:"redis_server_name"`
+}
+
+// PluginMeta is the part of a plugin's settings that APISIX reads for every plugin: here the
+// priority that orders the plugin among the route's others in the phase in which they run.
+type PluginMeta struct {
+	Priority int `yaml:"priority"`
+}
+
+// LimitReq is the configuration of the built-in limit-req plugin, a local flood limit: each Edge
+// instance counts the requests of each value of Key on one route in its own memory, and delays a
+// request above Rate to the rate while no more than Burst wait, refusing the rest.
+type LimitReq struct {
+	Rate         int        `yaml:"rate"`
+	Burst        int        `yaml:"burst"`
+	Key          string     `yaml:"key"`
+	RejectedCode int        `yaml:"rejected_code"`
+	Meta         PluginMeta `yaml:"_meta"`
+}
+
+// LimitConn is the configuration of the built-in limit-conn plugin, a local flood limit: each Edge
+// instance counts the open requests of each value of Key on one route in its own memory, a
+// WebSocket connection for as long as it lasts, and refuses one above Conn.
+type LimitConn struct {
+	Conn  int `yaml:"conn"`
+	Burst int `yaml:"burst"`
+	// DefaultConnDelay is how long a request within the burst waits. Edge renders no burst, so no
+	// request waits, but the plugin's schema requires the setting.
+	DefaultConnDelay Seconds    `yaml:"default_conn_delay"`
+	Key              string     `yaml:"key"`
+	RejectedCode     int        `yaml:"rejected_code"`
+	Meta             PluginMeta `yaml:"_meta"`
+}
+
+// ClientControl is the configuration of the built-in client-control plugin, which limits the size
+// of a request's body on one route: a larger body is answered 413.
+type ClientControl struct {
+	MaxBodySize Bytes `yaml:"max_body_size"`
+}
+
 // Node is one instance in an upstream.
 type Node struct {
 	Host   string `yaml:"host"`
