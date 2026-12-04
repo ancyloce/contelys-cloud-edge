@@ -7,8 +7,8 @@ import "net/http"
 // authorization endpoint, the pages under login-actions/, and the files of the login theme under
 // /resources/ with any version tag, because Keycloak's tag is random and changes with upgrades.
 // The routes are part of Edge's own template, because Keycloak is an infrastructure product and
-// ships no route fragment. They are anonymous and belong to the authentication traffic class,
-// whose limits ticket 16 renders. Edge clears the reserved headers on the whole
+// ships no route fragment. They are anonymous and belong to the authentication traffic class, so
+// their shared limit counts by the client address. Edge clears the reserved headers on the whole
 // external listener, and Authorization among them, which no published path needs. No route clears
 // the Cookie header here, because Keycloak's pages depend on Keycloak's own cookies, and the
 // session cookie is host-only for the application hostname, so a browser never sends it here.
@@ -24,7 +24,8 @@ func keycloakRoutes(in Inputs) []Route {
 	}
 	routes := make([]Route, len(families))
 	for i, family := range families {
-		routes[i] = publicRoute(in, in.Installation.AuthenticationHostname, KeycloakSlug, family.paths, family.methods)
+		route := publicRoute(in, in.Installation.AuthenticationHostname, KeycloakSlug, family.paths, family.methods)
+		routes[i] = withClass(in, route, TrafficAuthentication, AuthAnonymous)
 	}
 	return routes
 }

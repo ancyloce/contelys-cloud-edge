@@ -104,7 +104,9 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 			return ApisixFile{}, &Refusal{Fragment: fragment.Slug, Rule: "the instances file lists no instance of this deployable"}
 		}
 		for _, route := range fragment.Routes {
-			file.Routes = append(file.Routes, externalRoute(in, fragment.Slug, route))
+			for _, methods := range route.methodGroups() {
+				file.Routes = append(file.Routes, externalRoute(in, fragment.Slug, route, methods))
+			}
 		}
 	}
 	// Every deployable has one upstream, which its external routes and its internal route share,
@@ -132,12 +134,11 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 	return file, nil
 }
 
-// externalRoute renders one route of a fragment on the application hostname. Its upstream is always
-// the deployable that ships the fragment.
-func externalRoute(in Inputs, slug Slug, route FragmentRoute) Route {
-	// Until tickets 16 and 18 render the limits, timeouts and sizes of the traffic classes, every
-	// route but a WebSocket route gets APISIX's own, whatever its class.
-	rendered := publicRoute(in, in.Installation.ApplicationHostname, slug, route.Paths, route.Methods)
+// externalRoute renders a route of a fragment on the application hostname for one group of its
+// methods, with the values of its traffic class. Its upstream is always the deployable that ships
+// the fragment.
+func externalRoute(in Inputs, slug Slug, route FragmentRoute, methods []string) Route {
+	rendered := publicRoute(in, in.Installation.ApplicationHostname, slug, route.Paths, methods)
 	if slices.Contains(route.Paths, remainder) {
 		rendered.Vars = append(rendered.Vars, outsideTheReservedPrefixes...)
 	}
@@ -150,7 +151,7 @@ func externalRoute(in Inputs, slug Slug, route FragmentRoute) Route {
 	if route.traffic() == TrafficWebSocket {
 		rendered = webSocketRoute(in, rendered)
 	}
-	return rendered
+	return withClass(in, rendered, route.traffic(), route.auth())
 }
 
 // publicRoute renders a route of the external listener on one public hostname, to the upstream that

@@ -5,6 +5,7 @@ package application
 
 import (
 	"cmp"
+	"net/http"
 	"regexp"
 	"time"
 )
@@ -69,6 +70,12 @@ const IdentitySlug Slug = "identity"
 // hostname, and it has no OpenAPI contract (section 03).
 const AuthoringSlug Slug = "authoring"
 
+// ValkeySlug names Valkey in the instances file, where it lists the one address at which Edge's
+// shared limits reach it, and the one name that the certificate of every Valkey instance carries
+// (section 05). Valkey is an infrastructure product and not a deployable, so it gets no upstream
+// and no route.
+const ValkeySlug Slug = "valkey"
+
 // Instance is one instance of a deployable. A weight of 1 serves and 0 drains.
 type Instance struct {
 	Address string `yaml:"address"`
@@ -100,6 +107,9 @@ type Secrets struct {
 	EdgeCertificate           string
 	EdgeKey                   string
 	TrustStore                string
+	// ValkeyPassword is the password of Edge's user at Valkey, which the shared limits present. It
+	// is read only when the instances file lists Valkey.
+	ValkeyPassword string
 }
 
 // Fragment is the route fragment of one deployable. Its slug is the name of its directory.
@@ -124,6 +134,34 @@ func (r FragmentRoute) auth() Auth { return cmp.Or(r.Auth, AuthRequired) }
 // traffic is the route's traffic field, or its default.
 func (r FragmentRoute) traffic() TrafficClass { return cmp.Or(r.Traffic, TrafficAPI) }
 
+// methodGroups are the methods of each route that the route renders on the external listener
+// (section 05): its own, except for a transfer route whose methods include an upload and a
+// download, which renders a route for its uploads and one for its downloads, so that each counts
+// its concurrent requests apart. Each group keeps the fragment's order.
+func (r FragmentRoute) methodGroups() [][]string {
+	if r.traffic() != TrafficTransfer {
+		return [][]string{r.Methods}
+	}
+	var uploads, downloads []string
+	for _, method := range r.Methods {
+		if carriesABody(method) {
+			uploads = append(uploads, method)
+		} else {
+			downloads = append(downloads, method)
+		}
+	}
+	if len(uploads) == 0 || len(downloads) == 0 {
+		return [][]string{r.Methods}
+	}
+	return [][]string{uploads, downloads}
+}
+
+// carriesABody reports whether a request of the method carries a body, which makes it an upload
+// on a transfer route.
+func carriesABody(method string) bool {
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch
+}
+
 // Auth says whether a route needs an authenticated caller.
 type Auth string
 
@@ -144,15 +182,19 @@ const (
 	TrafficTransfer       TrafficClass = "transfer"
 )
 
-// Defaults holds the values of the defaults file that the renderer uses so far. The file holds
-// more, which later parts of the renderer read.
+// Defaults holds the values of the defaults file that the renderer and the scenarios read so far.
+// The file holds more, which later parts of the renderer read.
 type Defaults struct {
+	// GroupBehindOneAddress is the largest group of users expected behind one client address,
+	// which the limits admit and with which the scenarios run V22 (section 05).
+	GroupBehindOneAddress   int                 `yaml:"group_behind_one_address"`
 	Identity                IdentityDefaults    `yaml:"identity"`
 	Keycloak                KeycloakDefaults    `yaml:"keycloak"`
 	Listeners               Listeners           `yaml:"listeners"`
 	HTTPSPort               int                 `yaml:"https_port"`
 	Instance                InstanceDefaults    `yaml:"instance"`
 	StrictTransportSecurity string              `yaml:"strict_transport_security"`
+	LocalFlood              LocalFloodLimits    `yaml:"local_flood"`
 	TrafficClasses          TrafficClasses      `yaml:"traffic_classes"`
 	HealthChecks            HealthCheckDefaults `yaml:"health_checks"`
 }
@@ -198,31 +240,80 @@ type KeycloakDefaults struct {
 	ApplicationRealm string `yaml:"application_realm"`
 }
 
-// TrafficClasses hold the values of the traffic classes that the renderer uses so far (section 05).
+// TrafficClasses hold the values of the four traffic classes (section 05). A class carries only the
+// count of the shared limit that its routes need: an authentication route is anonymous and a
+// transfer route needs an authenticated caller, as the fragment schema requires.
 type TrafficClasses struct {
 	Authentication AuthenticationClass `yaml:"authentication"`
 	API            APIClass            `yaml:"api"`
 	WebSocket      WebSocketClass      `yaml:"websocket"`
+	Transfer       TransferClass       `yaml:"transfer"`
 }
 
-// APIClass holds the timeouts of an API call toward its upstream, which bound every call between
+// SharedLimit holds what every shared limit of a class shares: the window over which it counts,
+// and how long it waits for Valkey before it lets the request pass.
+type SharedLimit struct {
+	WindowS         Seconds      `yaml:"window_s"`
+	ValkeyTimeoutMS Milliseconds `yaml:"valkey_timeout_ms"`
+}
+
+// APIClass holds the values of ordinary API requests. Its timeouts also bound every call between
 // deployables on the internal listener (section 07). Longer work is a job.
 type APIClass struct {
-	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
+	UpstreamTimeoutsMS          TimeoutsMS `yaml:"upstream_timeouts_ms"`
+	BodyMaxBytes                Bytes      `yaml:"body_max_bytes"`
+	PerCallerRequestsPerWindow  int        `yaml:"per_caller_requests_per_window"`
+	PerAddressRequestsPerWindow int        `yaml:"per_address_requests_per_window"`
+	SharedLimit                 `yaml:",inline"`
 }
 
-// WebSocketClass holds the timeouts of a WebSocket route: the wait for the upstream's connection,
-// and the idle timeout, after which Edge closes a connection on which nothing passes.
+// WebSocketClass holds the values of a WebSocket route: the wait for the upstream's connection, the
+// idle timeout, after which Edge closes a connection on which nothing passes, and the count of
+// handshakes per caller.
 type WebSocketClass struct {
-	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
-	IdleTimeoutS       Seconds    `yaml:"idle_timeout_s"`
+	UpstreamTimeoutsMS           TimeoutsMS `yaml:"upstream_timeouts_ms"`
+	IdleTimeoutS                 Seconds    `yaml:"idle_timeout_s"`
+	PerCallerHandshakesPerWindow int        `yaml:"per_caller_handshakes_per_window"`
+	// ConnectionsPerAddress is the most connections of one client address on one route, which take
+	// the place of the local flood limit's connections, above them.
+	ConnectionsPerAddress int `yaml:"connections_per_address"`
+	SharedLimit           `yaml:",inline"`
+}
+
+// LocalFloodLimits are the limits of every external route that each Edge instance counts in its own
+// memory, by the client address, before the call to Identity (section 05).
+type LocalFloodLimits struct {
+	RequestsPerSecond int `yaml:"requests_per_second"`
+	// Burst is how many requests above the rate the limit delays to the rate instead of refusing.
+	Burst       int `yaml:"burst"`
+	Connections int `yaml:"connections"`
 }
 
 // AuthenticationClass holds the timeouts of the call to Identity: the one that bounds
-// forward-auth's whole call, and the loopback route's own toward Identity, which lie above it.
+// forward-auth's whole call, and the loopback route's own toward Identity, which lie above it. It
+// also holds the values of the routes to Keycloak and of Identity's anonymous routes.
 type AuthenticationClass struct {
-	IdentityCallTimeoutMS Milliseconds `yaml:"identity_call_timeout_ms"`
-	LoopbackTimeoutsMS    TimeoutsMS   `yaml:"loopback_timeouts_ms"`
+	IdentityCallTimeoutMS       Milliseconds `yaml:"identity_call_timeout_ms"`
+	LoopbackTimeoutsMS          TimeoutsMS   `yaml:"loopback_timeouts_ms"`
+	UpstreamTimeoutsMS          TimeoutsMS   `yaml:"upstream_timeouts_ms"`
+	BodyMaxBytes                Bytes        `yaml:"body_max_bytes"`
+	PerAddressRequestsPerWindow int          `yaml:"per_address_requests_per_window"`
+	SharedLimit                 `yaml:",inline"`
+}
+
+// TransferClass holds the values of large content transfers.
+type TransferClass struct {
+	UpstreamTimeoutsMS TimeoutsMS `yaml:"upstream_timeouts_ms"`
+	// UploadMaxBytes is the largest body of a request. Edge limits no download: Content limits its
+	// size (ADR 0047).
+	UploadMaxBytes Bytes `yaml:"upload_max_bytes"`
+	// ConcurrentUploadsPerAddress and ConcurrentDownloadsPerAddress are the most open requests of
+	// one client address on one route: uploads, with a method that carries a body, and downloads,
+	// with any other method. They take the place of the local flood limit's connections.
+	ConcurrentUploadsPerAddress   int `yaml:"concurrent_uploads_per_address"`
+	ConcurrentDownloadsPerAddress int `yaml:"concurrent_downloads_per_address"`
+	PerCallerRequestsPerWindow    int `yaml:"per_caller_requests_per_window"`
+	SharedLimit                   `yaml:",inline"`
 }
 
 // TimeoutsMS are the timeouts of an upstream in milliseconds. Each bounds the wait between two
@@ -247,6 +338,10 @@ func (m Milliseconds) Duration() time.Duration { return time.Duration(m) * time.
 
 // Duration gives the seconds as a time.Duration.
 func (s Seconds) Duration() time.Duration { return time.Duration(s) * time.Second }
+
+// Bytes is a size written as a whole number of bytes: a size of the defaults file, whose key names
+// the unit, and the size of a body that client-control reads.
+type Bytes int
 
 // Listeners are the ports of an Edge instance's listeners.
 type Listeners struct {

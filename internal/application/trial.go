@@ -62,7 +62,9 @@ func compareLoaded(file ApisixFile, loaded Loaded, fragments []Fragment) error {
 	fragmentOf := map[string]Slug{}
 	for _, fragment := range fragments {
 		for _, route := range fragment.Routes {
-			fragmentOf[externalRouteID(fragment.Slug, route.Paths, route.Methods)] = fragment.Slug
+			for _, methods := range route.methodGroups() {
+				fragmentOf[externalRouteID(fragment.Slug, route.Paths, methods)] = fragment.Slug
+			}
 		}
 	}
 	for _, route := range file.Routes {
