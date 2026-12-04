@@ -18,14 +18,11 @@ import (
 const limitKeyHeader = "X-Contelys-Limit-Key"
 
 // classInputs hold one route for each combination of auth and traffic that the fragment schema
-// allows, a transfer route with an upload and a download method, the routes to Keycloak, and
-// Valkey.
+// allows, a transfer route with an upload and a download method, and the routes to Keycloak.
 func classInputs() application.Inputs {
 	in := validInputs()
 	withIdentity(&in)
 	in.Instances[application.KeycloakSlug] = []application.Instance{{Address: "10.0.4.1", Port: 8443, Weight: 1}}
-	in.Instances[application.ValkeySlug] = []application.Instance{{Address: "127.0.0.1", Port: 6380, Weight: 1}}
-	in.Secrets.ValkeyPassword = "the password of edge"
 	in.Defaults.Identity.LimitKeyHeader = limitKeyHeader
 	in.Defaults.Keycloak.ApplicationRealm = "contelys"
 	in.Defaults.LocalFlood = application.LocalFloodLimits{RequestsPerSecond: 300, Burst: 600, Connections: 1000}
@@ -202,22 +199,6 @@ func TestATransferRouteRendersItsUploadsAndItsDownloadsAsTwoRoutes(t *testing.T)
 	var refusal *application.Refusal
 	if !errors.As(err, &refusal) || refusal.Fragment != "projects" || written {
 		t.Errorf("got %v, written %v; want a refusal of the fragment projects and nothing written", err, written)
-	}
-}
-
-// Valkey is an infrastructure product of the installation. Without it in the instances file no
-// route has a shared limit, and every route keeps the rest of its class.
-func TestWithoutValkeyNoRouteHasASharedLimit(t *testing.T) {
-	in := classInputs()
-	delete(in.Instances, application.ValkeySlug)
-
-	for name, route := range renderedRoutes(t, in) {
-		if _, limited := route.Plugins["limit-count"]; limited {
-			t.Errorf("%s has a shared limit", name)
-		}
-	}
-	if route := renderedRoutes(t, in)["projects GET /api/v1/projects"]; route.Timeout == nil {
-		t.Error("an external route lost the timeouts of its class")
 	}
 }
 

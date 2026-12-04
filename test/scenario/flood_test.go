@@ -257,7 +257,7 @@ func TestTheLocalFloodLimitsCountEachRouteApart(t *testing.T) {
 // on every one of them. The alert part of V07 is ticket 20's.
 func TestWhileValkeyCannotBeReachedEveryRouteContinuesOnTheLocalFloodLimits(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{limited: true, keycloak: true, edit: func(out string) {
+	env := startEnvironment(t, options{keycloak: true, edit: func(out string) {
 		lowerFloodLimit(t, out, "external.")
 	}})
 	values := defaults(t)

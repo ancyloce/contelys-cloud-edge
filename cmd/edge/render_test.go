@@ -48,7 +48,10 @@ projects:
   - {address: projects-2.internal.test, port: 8443, weight: 0}
 authoring:
   - {address: 10.0.2.1, port: 8443, weight: 1}
+valkey:
+  - {address: 127.0.0.1, port: 6380, weight: 1}
 `)
+	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), "the password of edge\n")
 	in.Contract(t, "projects", "/api/v1/projects", "/api/v1/projects/{projectId}")
 	return in
 }
@@ -344,9 +347,9 @@ keycloak:
 // ADR 0064: Edge's own template publishes three path families of Keycloak's application realm on
 // the authentication hostname, with HEAD on the link of an action email, and nothing else of
 // Keycloak. The routes are anonymous and carry what every external route carries: the request ID
-// and Strict-Transport-Security, with the body limit and the timeouts of the authentication class
-// (section 05). The reserved headers, Authorization among them, are cleared on the whole external
-// listener, and no route clears the cookie, which Keycloak's pages depend on.
+// and Strict-Transport-Security, with the body limit, the timeouts and the limits of the
+// authentication class (section 05). The reserved headers, Authorization among them, are cleared
+// on the whole external listener, and no route clears the cookie, which Keycloak's pages depend on.
 func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing.T) {
 	in := newInputs(t)
 	withKeycloak(t, in)
@@ -362,7 +365,10 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 		published = append(published, []any{route["id"], name, route["uris"], route["methods"]})
 		equal(t, "listener condition of "+name, route["vars"], []any{[]any{"server_port", "==", externalListenerPort}})
 		equal(t, "upstream of "+name, route["upstream_id"], "keycloak")
-		equal(t, "plugins of "+name, route["plugins"], map[string]any{
+		// The shared limit is TestEveryExternalRouteCountsItsSharedLimitInValkeyOverVerifiedTLS's.
+		plugins := route["plugins"].(map[string]any)
+		delete(plugins, "limit-count")
+		equal(t, "plugins of "+name, plugins, map[string]any{
 			"request-id": map[string]any{},
 			"response-rewrite": map[string]any{"headers": map[string]any{"set": map[string]any{
 				"Strict-Transport-Security": "max-age=31536000",
@@ -395,17 +401,6 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 	equal(t, "retries", upstream["retries"], 0)
 }
 
-// withValkey lists Valkey in the instances file, beside the others, at the one address of the
-// shared limits, and writes Edge's password there.
-func withValkey(t *testing.T, in *fixture.Inputs) {
-	t.Helper()
-	withInstances(t, in, `
-valkey:
-  - {address: 127.0.0.1, port: 6380, weight: 1}
-`)
-	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), "the password of edge\n")
-}
-
 // Design section 05, with the values of the defaults file: every external route counts its
 // shared limit in Valkey with limit-count's redis policy, per caller by the limit key that
 // forward-auth sets and per client address on an anonymous route, the routes to Keycloak among
@@ -417,7 +412,6 @@ func TestEveryExternalRouteCountsItsSharedLimitInValkeyOverVerifiedTLS(t *testin
 	in := newInputs(t)
 	withIdentity(t, in)
 	withKeycloak(t, in)
-	withValkey(t, in)
 	in.Fragment(t, "projects", `
 routes:
   - {paths: [/api/v1/projects], methods: [GET, POST]}
@@ -484,6 +478,31 @@ routes:
 	}
 }
 
+// Every installation has Valkey (ADR 0011), in which every external route counts its shared limit,
+// so an instances file without it is at fault.
+func TestAnInstancesFileWithoutValkeyExitsWithTwoAndWritesNothing(t *testing.T) {
+	in := newInputs(t)
+	in.Write(t, "instances.yaml", `
+edge:
+  - {address: 10.0.0.5, port: 9443, weight: 1}
+projects:
+  - {address: 10.0.1.1, port: 8443, weight: 1}
+`)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], auth: anonymous}
+`)
+
+	code, stderr, out := render(t, in)
+
+	if code != 2 || !strings.Contains(stderr, "the instances file lists no instance of valkey") {
+		t.Errorf("got exit code %d and %q", code, stderr)
+	}
+	if _, err := os.Stat(out.dir); !os.IsNotExist(err) {
+		t.Errorf("the output directory exists: %v", err)
+	}
+}
+
 func TestWithoutIdentityNoLoopbackRouteIsRendered(t *testing.T) {
 	file := renderOK(t, newInputs(t)).apisix(t, edgeAddress)
 
@@ -526,7 +545,6 @@ routes:
 func TestTheSameInputsGiveByteIdenticalFiles(t *testing.T) {
 	in := newInputs(t)
 	withIdentity(t, in)
-	withValkey(t, in)
 	in.Fragment(t, "projects", `
 routes:
   - {paths: [/api/v1/projects/*], methods: [GET], auth: anonymous}

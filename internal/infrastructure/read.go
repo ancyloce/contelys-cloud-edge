@@ -32,7 +32,8 @@ const (
 	// the instance of the trial load.
 	TrustStoreFile = "ca.crt"
 	// ValkeyPasswordFile is the password of Edge's user at Valkey, which the shared limits present
-	// (section 05). It is read only when the instances file lists Valkey.
+	// (section 05). It is read only when the instances file lists Valkey, so that a file without
+	// Valkey is refused for that and not for a missing password.
 	ValkeyPasswordFile = "valkey.password"
 )
 

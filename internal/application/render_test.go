@@ -63,6 +63,7 @@ func validInputs() application.Inputs {
 		Instances: application.Instances{
 			"edge":     {{Address: "10.0.0.5", Port: 9443, Weight: 1}},
 			"projects": {{Address: "10.0.1.1", Port: 8443, Weight: 1}, {Address: "projects-2.internal.test", Port: 8443, Weight: 0}},
+			"valkey":   {{Address: "127.0.0.1", Port: 6380, Weight: 1}},
 		},
 		Installation: application.Installation{
 			ApplicationHostname:    "app.example.test",
@@ -74,7 +75,7 @@ func validInputs() application.Inputs {
 			anonymous([]string{"/api/v1/projects"}, "GET"),
 		}}},
 		Contracts: map[application.Slug][]string{"projects": projectsContract},
-		Secrets:   application.Secrets{TrustStore: "-----BEGIN CERTIFICATE-----\n"},
+		Secrets:   application.Secrets{TrustStore: "-----BEGIN CERTIFICATE-----\n", ValkeyPassword: "the password of edge"},
 		Revision:  "0123456789abcdef0123456789abcdef01234567",
 	}
 }
@@ -315,6 +316,11 @@ func TestEachRuleRefusesItsFixtureAndNothingIsWritten(t *testing.T) {
 		{"no Edge instance", func(in *application.Inputs) {
 			delete(in.Instances, "edge")
 		}, false, "the instances file lists no instance of edge"},
+		// Every installation has Valkey (ADR 0011), in which every external route counts its shared
+		// limit (section 05).
+		{"no Valkey", func(in *application.Inputs) {
+			delete(in.Instances, "valkey")
+		}, false, "the instances file lists no instance of valkey, in which every external route counts its shared limit"},
 		{"no application hostname", func(in *application.Inputs) {
 			in.Installation.ApplicationHostname = ""
 		}, false, "the installation file: the application hostname is empty"},

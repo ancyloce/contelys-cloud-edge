@@ -45,8 +45,8 @@ routes:
 // stands in for Collaboration. It holds an Edge instance, a stub Identity, stubs of projects and
 // of Collaboration that refuse a request without an internal token of that Identity, and a stub of
 // Authoring. Edge reaches Identity through identityProxy and projects through the proxy of its
-// stub, each of which injects failures. With Valkey, Edge's shared limits count in it, and with a
-// stub in Keycloak's place Edge publishes the routes to Keycloak.
+// stub, each of which injects failures. Edge's shared limits count in its Valkey, and with a stub
+// in Keycloak's place Edge publishes the routes to Keycloak.
 type authenticated struct {
 	identity      *identityStub
 	identityProxy *faultProxy
@@ -67,9 +67,6 @@ func startAuthenticated(t *testing.T) authenticated {
 
 // options choose what the environment holds beside its fixed part.
 type options struct {
-	// limited adds Valkey, which presents a certificate of the scenario's authority for the name
-	// valkey, as every Valkey instance does.
-	limited bool
 	// keycloak adds a stub in Keycloak's place, for which Edge renders the routes to Keycloak.
 	keycloak bool
 	// edit, when set, changes the rendered files in out before Edge starts.
@@ -80,10 +77,9 @@ type options struct {
 func startEnvironment(t *testing.T, o options) authenticated {
 	t.Helper()
 	ca := fixture.NewAuthority(t)
-	var shared *valkey
-	if o.limited {
-		shared = startValkey(t, ca, string(application.ValkeySlug))
-	}
+	// Valkey presents a certificate of the scenario's authority for the name valkey, as every
+	// Valkey instance does.
+	shared := startValkey(t, ca, string(application.ValkeySlug))
 	var keycloak *stub
 	keycloakPort := 0
 	if o.keycloak {

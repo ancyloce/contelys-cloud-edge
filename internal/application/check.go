@@ -43,9 +43,12 @@ func check(in Inputs) error {
 	if len(in.Instances[EdgeSlug]) == 0 {
 		return fmt.Errorf("the instances file lists no instance of %s", EdgeSlug)
 	}
-	// The shared limits reach Valkey at one address, which follows the primary in a production
-	// installation (section 05).
-	if n := len(in.Instances[ValkeySlug]); n > 1 {
+	// Every external route counts its shared limit in Valkey, which every installation has (ADR
+	// 0011), at one address, which follows the primary in a production installation (section 05).
+	switch n := len(in.Instances[ValkeySlug]); {
+	case n == 0:
+		return fmt.Errorf("the instances file lists no instance of %s, in which every external route counts its shared limit", ValkeySlug)
+	case n > 1:
 		return fmt.Errorf("the instances file lists %d instances of %s, and the shared limits reach it at one address", n, ValkeySlug)
 	}
 

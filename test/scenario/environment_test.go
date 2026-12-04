@@ -424,8 +424,35 @@ type setup struct {
 	// edgeIssuer, when set, issues Edge's own certificate for the name edge in the place of ca.
 	edgeIssuer *fixture.Authority
 	// valkey, when set, is the Valkey in which Edge's shared limits count, which the container
-	// reaches through the host gateway. Without it the installation has no shared limits.
+	// reaches through the host gateway. Unless it is set, the scenario's renderings share one that
+	// they start, because every installation has Valkey (ADR 0011).
 	valkey *valkey
+}
+
+// valkeys holds the Valkey that a scenario's renderings share when their setup names none, by the
+// scenario and the authority that issued its certificate.
+var valkeys sync.Map
+
+// valkeyOwner is the key of valkeys.
+type valkeyOwner struct {
+	t  *testing.T
+	ca *fixture.Authority
+}
+
+// valkeyOf is the Valkey of the setup: its own, or the one that the scenario's renderings share.
+func (s setup) valkeyOf(t *testing.T) *valkey {
+	t.Helper()
+	if s.valkey != nil {
+		return s.valkey
+	}
+	owner := valkeyOwner{t: t, ca: s.ca}
+	if shared, started := valkeys.Load(owner); started {
+		return shared.(*valkey)
+	}
+	shared := startValkey(t, s.ca, string(application.ValkeySlug))
+	valkeys.Store(owner, shared)
+	t.Cleanup(func() { valkeys.Delete(owner) })
+	return shared
 }
 
 // render writes the inputs and renders them with the edge command, whose trial load starts the
@@ -465,10 +492,9 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 	if s.keycloakPort != 0 {
 		instances[application.KeycloakSlug] = []application.Instance{{Address: hostGateway, Port: s.keycloakPort, Weight: 1}}
 	}
-	if s.valkey != nil {
-		instances[application.ValkeySlug] = []application.Instance{{Address: hostGateway, Port: s.valkey.port, Weight: 1}}
-		in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), s.valkey.password+"\n")
-	}
+	shared := s.valkeyOf(t)
+	instances[application.ValkeySlug] = []application.Instance{{Address: hostGateway, Port: shared.port, Weight: 1}}
+	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), shared.password+"\n")
 	in.Instances(t, instances)
 	in.Installation(t, s.loadBalancerAddresses...)
 	for slug, fragment := range s.fragments {
