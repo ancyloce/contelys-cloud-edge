@@ -10,6 +10,9 @@ type ApisixFile struct {
 	Upstreams   []Upstream   `yaml:"upstreams"`
 	SSLs        []SSL        `yaml:"ssls"`
 	GlobalRules []GlobalRule `yaml:"global_rules"`
+	// PluginMetadata holds the settings of a plugin that apply to every route and global rule that
+	// carries it, each item under the plugin's name as its id.
+	PluginMetadata []any `yaml:"plugin_metadata"`
 }
 
 // GlobalRule is one APISIX global rule. Its plugins run for every request on a listener that APISIX
@@ -312,8 +315,53 @@ type ForwardAuth struct {
 }
 
 // RequestID is the configuration of the built-in request-id plugin, which keeps its defaults: it
-// adds X-Request-Id to a request that carries none, and to the answer.
+// adds X-Request-Id to a request that carries none, keeps the one that a request carries, and adds
+// it to the answer.
 type RequestID struct{}
+
+// OpenTelemetry is the configuration of the built-in opentelemetry plugin: which requests it
+// samples. Its collector and set_ngx_var are plugin metadata.
+type OpenTelemetry struct {
+	Sampler Sampler `yaml:"sampler"`
+}
+
+// Sampler names the opentelemetry plugin's sampler.
+type Sampler struct {
+	Name string `yaml:"name"`
+}
+
+// OpenTelemetryMetadata is the metadata of the opentelemetry plugin: the collector that receives
+// the spans over OTLP/HTTP, the resource attributes of every span, and set_ngx_var, which makes the
+// plugin write the trace and span identifiers into nginx variables for the access log.
+type OpenTelemetryMetadata struct {
+	ID        string            `yaml:"id"`
+	SetNgxVar bool              `yaml:"set_ngx_var"`
+	Collector Collector         `yaml:"collector"`
+	Resource  map[string]string `yaml:"resource"`
+}
+
+// Collector is the address, host:port, of the collector that receives the spans.
+type Collector struct {
+	Address string `yaml:"address"`
+}
+
+// Prometheus is the configuration of the built-in prometheus plugin, which counts each request.
+// PreferName labels a request's metrics with its route's name in place of its id.
+type Prometheus struct {
+	PreferName bool `yaml:"prefer_name"`
+}
+
+// PublicAPI is the configuration of the built-in public-api plugin, which answers a route with the
+// API of another plugin that URI names.
+type PublicAPI struct {
+	URI string `yaml:"uri"`
+}
+
+// IPRestriction is the configuration of the built-in ip-restriction plugin, which answers 403 to a
+// client whose address is in none of the Whitelist's addresses and networks.
+type IPRestriction struct {
+	Whitelist []string `yaml:"whitelist"`
+}
 
 // Mocking is the configuration of the built-in mocking plugin, which answers the fixed-response
 // route itself. The plugin reads a $ in the body as a variable, and adds a header that names APISIX

@@ -178,9 +178,11 @@ func TestTheTrialLoadStartsTheImageWithTheCandidateFilesOnceForEachDistinctFile(
 	if candidate.Image != image || candidate.TrustStore != in.Secrets.TrustStore {
 		t.Errorf("image %q, trust store %q", candidate.Image, candidate.TrustStore)
 	}
-	// The fragment's route, the internal route to projects and the fixed-response route.
-	if routes := candidate.File.Routes; len(routes) != 3 || routes[0].ID != "external.projects.cec1c806d8c4" ||
-		routes[1].ID != "internal.projects.e06b42ce01a1" || routes[2].ID != "internal.edge.937ee30909fc" {
+	// The fragment's route, the internal route to projects, the fixed-response route and the
+	// metrics route.
+	if routes := candidate.File.Routes; len(routes) != 4 || routes[0].ID != "external.projects.cec1c806d8c4" ||
+		routes[1].ID != "internal.projects.e06b42ce01a1" || routes[2].ID != "internal.edge.937ee30909fc" ||
+		routes[3].ID != "internal.edge.670ddb0fa756" {
 		t.Errorf("routes of the candidate apisix.yaml: %+v", routes)
 	}
 	// The candidate config.yaml is the installation's, with its listeners and its list of plugins.

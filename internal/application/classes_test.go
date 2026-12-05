@@ -79,7 +79,7 @@ func renderedRoutes(t *testing.T, in application.Inputs) map[string]application.
 func TestEachCombinationOfAuthAndTrafficRendersThePluginsAndValuesOfItsClass(t *testing.T) {
 	routes := renderedRoutes(t, classInputs())
 
-	everyRoute := []string{"request-id", "response-rewrite"}
+	everyRoute := []string{"response-rewrite"}
 	cases := []struct {
 		route    string
 		plugins  []string
