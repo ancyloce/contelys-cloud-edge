@@ -25,11 +25,12 @@ import (
 // counters in Valkey itself, whose key ends with the value that a limit counts by, and confirm the
 // points of section 05 that the stack review read only in APISIX's source.
 
-// projectsRoutes and authoringRoutes begin the ids of the routes of projects and of Authoring,
-// whose counters a scenario reads.
+// projectsRoutes, authoringRoutes and collaborationRoutes begin the ids of the routes of projects,
+// of Authoring and of Collaboration's stand-in, whose counters a scenario reads.
 const (
-	projectsRoutes  = "external.projects."
-	authoringRoutes = "external.authoring."
+	projectsRoutes      = "external.projects."
+	authoringRoutes     = "external.authoring."
+	collaborationRoutes = "external.collaboration."
 )
 
 // limitKeyHeader is the name of the limit-key header, as the defaults file gives it.
@@ -136,29 +137,37 @@ func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
 		}
 	}
 
-	counted := countersOf(env.valkey.counters(t), projectsRoutes)
-	if len(counted) == 0 {
-		t.Fatalf("none of %d requests counted in Valkey", group*each)
-	}
 	keys := map[string]bool{}
 	for user := range group {
 		key, _ := env.identity.limitKeyOf(signedInAs(user))
 		keys[key] = true
 	}
-	uncounted := group * each
-	for value, n := range counted {
-		switch {
-		case isClientAddress(value):
-			t.Errorf("a limit counts by the client address %s while Identity returns the limit key", value)
-		case !keys[value]:
-			t.Errorf("a limit counts by %q, which is no user's limit key", value)
-		case n > each:
-			t.Errorf("the limit key %s counted %d requests, more than the %d of its user", value, n, each)
+	// countedOn checks the counters of the routes whose id begins with prefix, on which each user
+	// sent at most perUserAtMost requests, sent in all, and returns them.
+	countedOn := func(prefix string, perUserAtMost, sent int) map[string]int {
+		t.Helper()
+		counted := countersOf(env.valkey.counters(t), prefix)
+		if len(counted) == 0 {
+			t.Fatalf("none of the %d requests on %s* counted in Valkey", sent, prefix)
 		}
-		uncounted -= n
+		uncounted := sent
+		for _, value := range slices.Sorted(maps.Keys(counted)) {
+			switch n := counted[value]; {
+			case isClientAddress(value):
+				t.Errorf("a limit of %s* counts by the client address %s while Identity returns the limit key", prefix, value)
+			case !keys[value]:
+				t.Errorf("a limit of %s* counts by %q, which is no user's limit key", prefix, value)
+			case n > perUserAtMost:
+				t.Errorf("the limit key %s counted %d requests on %s*, more than the %d of its user", value, n, prefix, perUserAtMost)
+			}
+			uncounted -= counted[value]
+		}
+		t.Logf("%s*: %d users with a counter of their own; %d of %d requests passed uncounted",
+			prefix, len(counted), uncounted, sent)
+		return counted
 	}
-	t.Logf("%d users with a counter of their own; %d of %d requests passed uncounted",
-		len(counted), uncounted, group*each)
+	counted := countedOn(projectsRoutes, each, group*each)
+	countedOn(collaborationRoutes, perUser, len(sockets))
 
 	// Each is limited by their own key: one user spends the rest of their budget and is refused
 	// next, while another is still admitted. Once the burst is over, every worker process holds
@@ -205,9 +214,12 @@ func TestAClientsOwnLimitKeyChangesNoLimit(t *testing.T) {
 		t.Fatalf("an authenticated route: got %d, want the answer of projects", response.StatusCode)
 	}
 	perCaller := defaults(t).TrafficClasses.API.PerCallerRequestsPerWindow
-	for name, want := range map[string]int{"X-RateLimit-Limit": perCaller, "X-RateLimit-Remaining": perCaller - 1} {
-		if got := response.Header.Get(name); got != strconv.Itoa(want) {
-			t.Errorf("%s: got %q, want %d", name, got, want)
+	for _, header := range []struct {
+		name string
+		want int
+	}{{"X-RateLimit-Limit", perCaller}, {"X-RateLimit-Remaining", perCaller - 1}} {
+		if got := response.Header.Get(header.name); got != strconv.Itoa(header.want) {
+			t.Errorf("%s: got %q, want %d", header.name, got, header.want)
 		}
 	}
 	if got := env.edge.get(t, externalListener, "/a-page-of-the-app", own).StatusCode; got != stubStatus {
@@ -254,7 +266,7 @@ func TestThePerCallerLimitReadsTheKeyThatForwardAuthSetAfterARouteConditionReadT
 		editRendered(t, out, func(file map[string]any) {
 			// The condition reads the variable that the per-caller limit counts by.
 			route := renderedRoute(t, file, projectsRoutes)
-			variable := route["plugins"].(map[string]any)["limit-count"].(map[string]any)["key"]
+			variable := pluginOf(t, route, "limit-count")["key"]
 			route["vars"] = append(route["vars"].([]any), []any{variable, "!", "==", "a value that no request carries"})
 		})
 	}})
@@ -279,6 +291,16 @@ func renderedRoute(t *testing.T, file map[string]any, prefix string) map[string]
 	}
 	t.Fatalf("the rendered file holds no route %s*", prefix)
 	return nil
+}
+
+// pluginOf is the configuration of the named plugin of a route or a global rule of a rendered file.
+func pluginOf(t *testing.T, item map[string]any, name string) map[string]any {
+	t.Helper()
+	plugin, ok := item["plugins"].(map[string]any)[name].(map[string]any)
+	if !ok {
+		t.Fatalf("%v carries no plugin %s", item["id"], name)
+	}
+	return plugin
 }
 
 // V23, the half on Valkey (design section 11): Edge's connection to Valkey uses TLS, the only
@@ -424,7 +446,7 @@ func TestACounterFollowsItsRoutesIDAndItsLimitsSettings(t *testing.T) {
 	}
 
 	env.applyEdited(t, func(file map[string]any) {
-		limit := projects(file)["plugins"].(map[string]any)["limit-count"].(map[string]any)
+		limit := pluginOf(t, projects(file), "limit-count")
 		limit["count"] = limit["count"].(int) + 1
 	})
 	changed := counted(t)
@@ -462,11 +484,10 @@ func TestACounterFollowsItsRoutesIDAndItsLimitsSettings(t *testing.T) {
 
 // applyEdited changes the instance's apisix.yaml by hand, and waits until the instance applied it.
 // The fixed-response route then answers a marker of the change, which each worker process answers
-// once it has applied the file. APISIX ignores a file whose modification time lies in the second
-// of the file it loaded last, so the change waits until the clock has left that second. Each worker
-// applies the file at its own poll, and no request can choose the worker that answers it, so once
-// one has answered the marker the change waits out a polling interval before it asks several.
-func (env authenticated) applyEdited(t *testing.T, edit func(file map[string]any)) {
+// once it has applied the file, and waitApplied waits until every worker answers it. APISIX
+// ignores a file whose modification time lies in the second of the file it loaded last, so the
+// change waits until the clock has left that second.
+func (env environment) applyEdited(t *testing.T, edit func(file map[string]any)) {
 	t.Helper()
 	marker := "edit-" + time.Now().Format(time.RFC3339Nano)
 	loaded, err := os.Stat(routesFile(env.out))
@@ -478,22 +499,11 @@ func (env authenticated) applyEdited(t *testing.T, edit func(file map[string]any
 		edit(file)
 		for _, item := range file["routes"].([]any) {
 			if route := item.(map[string]any); route["id"] == application.RevisionRouteID {
-				route["plugins"].(map[string]any)["mocking"].(map[string]any)["response_example"] = marker
+				pluginOf(t, route, "mocking")["response_example"] = marker
 			}
 		}
 	})
-	answers := func() bool { return bodyOf(t, env.edge.internalGet(t, "/edge/revision")) == marker }
-	deadline := time.Now().Add(pollingInterval + applyMargin)
-	for !answers() {
-		if time.Now().After(deadline) {
-			t.Fatalf("the edited file was not applied within %v", pollingInterval+applyMargin)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	time.Sleep(time.Until(deadline))
-	for i := range 8 {
-		if !answers() {
-			t.Fatalf("connection %d after %v does not answer the edited file", i+1, pollingInterval+applyMargin)
-		}
-	}
+	waitApplied(t, time.Now(), "the edited file", func() bool {
+		return bodyOf(t, env.edge.internalGet(t, "/edge/revision")) == marker
+	})
 }

@@ -315,10 +315,12 @@ func TestValkeysPasswordIsReadWhenTheInstancesFileListsValkey(t *testing.T) {
 			t.Errorf("got %q and %v, want no password and no error", inputs.Secrets.ValkeyPassword, err)
 		}
 	})
-	for name, content := range map[string]string{"empty": "", "a newline alone": "\n", "two lines": "one\ntwo\n"} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct{ name, content string }{
+		{"empty", ""}, {"a newline alone", "\n"}, {"two lines", "one\ntwo\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			in := newInputs(t)
-			in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, content)
+			in.Write(t, "secrets/"+infrastructure.ValkeyPasswordFile, c.content)
 
 			_, err := read(in)
 

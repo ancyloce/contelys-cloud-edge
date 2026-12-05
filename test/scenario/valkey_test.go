@@ -27,10 +27,10 @@ import (
 const valkeyImage = "valkey/valkey:9.2.0@sha256:1c2b25b09f354c66fe994733acdf12fcfd4bdf6f3bd92b88a93a70378d884056"
 
 // valkeyPort is the port on which Valkey takes TLS connections, the only port it opens, and
-// valkeyListener the same port as the container publishes it.
+// valkeyExposedPort the same port with its protocol, as the container exposes it.
 const (
-	valkeyPort     = "6379"
-	valkeyListener = valkeyPort + "/tcp"
+	valkeyPort        = "6379"
+	valkeyExposedPort = valkeyPort + "/tcp"
 )
 
 // valkey is a Valkey instance in a container, as design section 05 needs it: it takes TLS
@@ -67,7 +67,7 @@ func startValkey(t *testing.T, issuer *fixture.Authority, certificateName string
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        valkeyImage,
-			ExposedPorts: []string{valkeyListener},
+			ExposedPorts: []string{valkeyExposedPort},
 			Cmd: []string{"valkey-server",
 				"--port", "0", "--tls-port", valkeyPort,
 				"--tls-cert-file", valkeyFiles + "/valkey.crt", "--tls-key-file", valkeyFiles + "/valkey.key",
@@ -93,7 +93,7 @@ func startValkey(t *testing.T, issuer *fixture.Authority, certificateName string
 		t.Fatalf("start Valkey: %v", err)
 	}
 	v.container = c.(*testcontainers.DockerContainer)
-	endpoint, err := c.PortEndpoint(ctx, valkeyListener, "")
+	endpoint, err := c.PortEndpoint(ctx, valkeyExposedPort, "")
 	if err != nil {
 		t.Fatal(err)
 	}

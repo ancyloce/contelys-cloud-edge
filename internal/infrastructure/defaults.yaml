@@ -68,12 +68,12 @@ health_checks:
   passive:
     bad_gateways: 1
 
-# The local flood limits of every external route, per client address and instance, applied before
-# the call to Identity (section 05).
+# The local flood limits of the external listener, one budget per client address and instance across
+# every route and every request that matches none, applied before the call to Identity (section 05).
 local_flood:
   requests_per_second: 300
-  burst: 600
-  connections: 1000
+  burst: 1200
+  connections: 1500
 
 # The traffic classes (section 05). Every shared limit counts over a window of 60 s, and every class
 # with a shared limit waits at most 100 ms for Valkey before the limit lets requests pass.

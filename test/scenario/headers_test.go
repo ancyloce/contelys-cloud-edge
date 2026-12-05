@@ -65,7 +65,7 @@ func withSession(header http.Header) http.Header {
 // forwarded headers and request ID, and no cookie.
 func TestOnAnAuthenticatedRouteNothingForgedReachesTheDeployableOrIdentity(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	sent := forged(env.identity.values.LimitKeyHeader)
 
 	response := env.edge.get(t, externalListener, "/api/v1/projects/42", withSession(sent))
@@ -116,7 +116,7 @@ func TestOnAnAuthenticatedRouteNothingForgedReachesTheDeployableOrIdentity(t *te
 // the caller wrote into the header itself.
 func TestXForwardedPortCarriesThePortOfTheCallersHost(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 
 	response := env.edge.rawGet(t, externalListener, "/editor/page", "Host: "+fixture.ApplicationHostname+":8443", "X-Forwarded-Port: 61234")
 
@@ -137,7 +137,7 @@ func TestXForwardedPortCarriesThePortOfTheCallersHost(t *testing.T) {
 // Authorization lines before any route sees it.
 func TestAReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 
 	response := env.edge.rawGet(t, externalListener, "/api/v1/projects/42", "Cookie: "+signedIn,
 		"x-request-id: forged-request-id", "X-REQUEST-ID: forged-request-id-again",
@@ -171,7 +171,7 @@ func TestAReservedHeaderOnSeveralLinesOrInOtherLettersIsClearedToo(t *testing.T)
 // session cookie nor any other forged header reaches the deployable, and Identity is not called.
 func TestOnAnAnonymousRouteNeitherATokenNorTheSessionCookieReachesTheDeployable(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	sent := forged(env.identity.values.LimitKeyHeader)
 
 	response := env.edge.get(t, externalListener, "/editor/page", withSession(sent))
@@ -200,7 +200,7 @@ func TestOnAnAnonymousRouteNeitherATokenNorTheSessionCookieReachesTheDeployable(
 // every other route.
 func TestIdentitysOwnAnonymousRoutesReceiveTheCookieAndNothingForged(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	sent := forged(env.identity.values.LimitKeyHeader)
 
 	response := env.edge.get(t, externalListener, "/api/v1/sign-in", withSession(sent))
@@ -271,7 +271,7 @@ func (e *edge) logged(t *testing.T, paths ...string) logged {
 // 06).
 func TestNeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	header := http.Header{"Cookie": {signedIn}}
 	requests := []struct {
 		path, query string

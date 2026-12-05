@@ -439,7 +439,8 @@ type valkeyOwner struct {
 	ca *fixture.Authority
 }
 
-// valkeyOf is the Valkey of the setup: its own, or the one that the scenario's renderings share.
+// valkeyOf is the Valkey of the setup: its own, or the one that the scenario's renderings share,
+// which the first of them starts and which valkeys forgets when the scenario ends.
 func (s setup) valkeyOf(t *testing.T) *valkey {
 	t.Helper()
 	if s.valkey != nil {
@@ -757,7 +758,12 @@ func (e *edge) client(t *testing.T, listener string) *http.Client {
 // clientFor is client for one of the two public hostnames.
 func (e *edge) clientFor(t *testing.T, listener, hostname string) *http.Client {
 	t.Helper()
-	address := e.address(t, listener)
+	return e.clientAt(e.address(t, listener), hostname)
+}
+
+// clientAt is clientFor at a listener's address that the caller has already looked up, so that it
+// can run on a goroutine other than the test's, which may not fail the test.
+func (e *edge) clientAt(address, hostname string) *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		// A redirect is an answer like any other, which a scenario reads and does not follow.

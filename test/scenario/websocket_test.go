@@ -162,7 +162,7 @@ func TestLiveEditingConnectsWithTheSessionCookieIdlesOutAndReconnects(t *testing
 // reaches neither Identity nor the upstream.
 func TestAHandshakeFromAnotherOriginFindsNoRoute(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 
 	for name, origin := range map[string][]string{
 		"another site":                 {"https://elsewhere.example.test"},

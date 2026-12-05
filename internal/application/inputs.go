@@ -5,7 +5,6 @@ package application
 
 import (
 	"cmp"
-	"net/http"
 	"regexp"
 	"time"
 )
@@ -134,34 +133,6 @@ func (r FragmentRoute) auth() Auth { return cmp.Or(r.Auth, AuthRequired) }
 // traffic is the route's traffic field, or its default.
 func (r FragmentRoute) traffic() TrafficClass { return cmp.Or(r.Traffic, TrafficAPI) }
 
-// methodGroups are the methods of each route that the route renders on the external listener
-// (section 05): its own, except for a transfer route whose methods include an upload and a
-// download, which renders a route for its uploads and one for its downloads, so that each counts
-// its concurrent requests apart. Each group keeps the fragment's order.
-func (r FragmentRoute) methodGroups() [][]string {
-	if r.traffic() != TrafficTransfer {
-		return [][]string{r.Methods}
-	}
-	var uploads, downloads []string
-	for _, method := range r.Methods {
-		if carriesABody(method) {
-			uploads = append(uploads, method)
-		} else {
-			downloads = append(downloads, method)
-		}
-	}
-	if len(uploads) == 0 || len(downloads) == 0 {
-		return [][]string{r.Methods}
-	}
-	return [][]string{uploads, downloads}
-}
-
-// carriesABody reports whether a request of the method carries a body, which makes it an upload
-// on a transfer route.
-func carriesABody(method string) bool {
-	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch
-}
-
 // Auth says whether a route needs an authenticated caller.
 type Auth string
 
@@ -274,14 +245,15 @@ type WebSocketClass struct {
 	UpstreamTimeoutsMS           TimeoutsMS `yaml:"upstream_timeouts_ms"`
 	IdleTimeoutS                 Seconds    `yaml:"idle_timeout_s"`
 	PerCallerHandshakesPerWindow int        `yaml:"per_caller_handshakes_per_window"`
-	// ConnectionsPerAddress is the most connections of one client address on one route, which take
-	// the place of the local flood limit's connections, above them.
+	// ConnectionsPerAddress is the most connections of one client address on one route. It counts
+	// beside the local flood limit's connections, which count across every route.
 	ConnectionsPerAddress int `yaml:"connections_per_address"`
 	SharedLimit           `yaml:",inline"`
 }
 
-// LocalFloodLimits are the limits of every external route that each Edge instance counts in its own
-// memory, by the client address, before the call to Identity (section 05).
+// LocalFloodLimits are the limits of the external listener that each Edge instance counts in its
+// own memory, once for each client address across every route and every request that matches
+// none, before the call to Identity (section 05).
 type LocalFloodLimits struct {
 	RequestsPerSecond int `yaml:"requests_per_second"`
 	// Burst is how many requests above the rate the limit delays to the rate instead of refusing.
@@ -309,7 +281,7 @@ type TransferClass struct {
 	UploadMaxBytes Bytes `yaml:"upload_max_bytes"`
 	// ConcurrentUploadsPerAddress and ConcurrentDownloadsPerAddress are the most open requests of
 	// one client address on one route: uploads, with a method that carries a body, and downloads,
-	// with any other method. They take the place of the local flood limit's connections.
+	// with any other method. They count beside the local flood limit's connections.
 	ConcurrentUploadsPerAddress   int `yaml:"concurrent_uploads_per_address"`
 	ConcurrentDownloadsPerAddress int `yaml:"concurrent_downloads_per_address"`
 	PerCallerRequestsPerWindow    int `yaml:"per_caller_requests_per_window"`
