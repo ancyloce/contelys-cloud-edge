@@ -321,6 +321,10 @@ func TestEachRuleRefusesItsFixtureAndNothingIsWritten(t *testing.T) {
 		{"no Valkey", func(in *application.Inputs) {
 			delete(in.Instances, "valkey")
 		}, false, "the instances file lists no instance of valkey, in which every external route counts its shared limit"},
+		// The shared limits reach Valkey at one address (section 05).
+		{"two instances of Valkey", func(in *application.Inputs) {
+			in.Instances["valkey"] = append(in.Instances["valkey"], application.Instance{Address: "127.0.0.2", Port: 6380, Weight: 1})
+		}, false, "the instances file lists 2 instances of valkey, and the shared limits reach it at one address"},
 		{"no application hostname", func(in *application.Inputs) {
 			in.Installation.ApplicationHostname = ""
 		}, false, "the installation file: the application hostname is empty"},

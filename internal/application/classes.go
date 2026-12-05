@@ -1,7 +1,6 @@
 package application
 
 import (
-	"cmp"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,8 +17,8 @@ type classValues struct {
 	perCaller    int
 	perAddress   int
 	shared       SharedLimit
-	// connections is the class's own limit of connections per client address, 0 where the local
-	// flood limit's applies, and uploadConnections its limit for the uploads of a transfer route.
+	// connections is the class's own limit of connections per client address on one route, 0 for
+	// a class without one, and uploadConnections its limit for the uploads of a transfer route.
 	connections, uploadConnections int
 }
 
@@ -50,36 +49,56 @@ func (c TrafficClasses) of(class TrafficClass) classValues {
 }
 
 // withClass gives an external route the values of its traffic class: its timeouts, which take the
-// place of the upstream's, the limit of its body, the local flood limits and its shared limit. The
-// uploads of a transfer route, which renders them apart from its downloads, count by their own
-// limit of connections.
+// place of the upstream's, the limit of its body, the class's own limit of connections and its
+// shared limit. The uploads of a transfer route, which renders them apart from its downloads,
+// count by their own limit of connections.
 func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 	values := in.Defaults.TrafficClasses.of(class)
 	rendered.Timeout = values.timeouts
 	if values.bodyMaxBytes > 0 {
 		rendered.Plugins["client-control"] = ClientControl{MaxBodySize: values.bodyMaxBytes}
 	}
+	// methodGroups gives each route of a transfer route's methods uploads alone or downloads alone,
+	// so a method that carries a body marks a route of uploads.
 	if values.uploadConnections > 0 && slices.ContainsFunc(rendered.Methods, carriesABody) {
 		values.connections = values.uploadConnections
 	}
-	rendered.Plugins["limit-req"], rendered.Plugins["limit-conn"] = localFloodLimits(in.Defaults.LocalFlood, values)
+	if values.connections > 0 {
+		rendered.Plugins["limit-conn"] = classConnections(values.connections)
+	}
 	rendered.Plugins["limit-count"] = sharedLimit(in, values, auth)
 	return rendered
 }
 
-// localFloodLimits renders the local flood limits of an external route (section 05): its requests
-// and its open connections, by the client address, each refused with 429. Both run in the access
-// phase before forward-auth, because their priority lies above forward-auth's, so that a flood is
-// refused before it costs Identity a call, and in APISIX's own order, limit-conn first. A class
-// with a limit of connections of its own counts by it in the place of the flood limit's.
-func localFloodLimits(flood LocalFloodLimits, values classValues) (LimitReq, LimitConn) {
+// classConnections renders a class's own limit of connections per client address on one route
+// (section 05), refused with 429. It runs in the access phase before forward-auth, because its
+// priority lies above forward-auth's, so that a refused request costs Identity no call.
+func classConnections(connections int) LimitConn {
 	// forward-auth's priority on the test baseline, APISIX 3.21.0.
 	const forwardAuthPriority = 2002
-	requests := LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
+	return LimitConn{Conn: connections, DefaultConnDelay: 1, Key: clientAddress,
 		RejectedCode: http.StatusTooManyRequests, Meta: PluginMeta{Priority: forwardAuthPriority + 1}}
-	connections := LimitConn{Conn: cmp.Or(values.connections, flood.Connections), DefaultConnDelay: 1,
-		Key: clientAddress, RejectedCode: http.StatusTooManyRequests, Meta: PluginMeta{Priority: requests.Meta.Priority + 1}}
-	return requests, connections
+}
+
+// FloodRuleID is the id of the global rule that carries the local flood limits.
+const FloodRuleID = "local-flood-limits"
+
+// floodRule renders the local flood limits (section 05): the requests and the open connections of
+// each client address, which each Edge instance counts in its own memory once across every route of
+// the external listener and every request there that matches no route, each refused with 429. A
+// global rule runs before the plugins of a route, forward-auth's among them, so that a flood is
+// refused before it costs Identity a call. Each limit's filter keeps it to the external listener:
+// the internal and loopback listeners carry the calls of deployables and forward-auth's own calls,
+// which a flood limit by the client address must not count.
+func floodRule(in Inputs) GlobalRule {
+	flood := in.Defaults.LocalFlood
+	external := PluginMeta{Filter: onListener(in.Defaults.Listeners.ExternalPort)}
+	return GlobalRule{ID: FloodRuleID, Plugins: map[string]any{
+		"limit-req": LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
+			RejectedCode: http.StatusTooManyRequests, Meta: external},
+		"limit-conn": LimitConn{Conn: flood.Connections, DefaultConnDelay: 1, Key: clientAddress,
+			RejectedCode: http.StatusTooManyRequests, Meta: external},
+	}}
 }
 
 // clientAddress is the variable that holds the client address, which an anonymous route's shared
@@ -122,4 +141,32 @@ func sharedLimit(in Inputs, values classValues, auth Auth) LimitCount {
 // http_x_contelys_limit_key for X-Contelys-Limit-Key.
 func headerVariable(name string) string {
 	return "http_" + strings.ToLower(strings.ReplaceAll(name, "-", "_"))
+}
+
+// methodGroups are the methods of each route that the route renders on the external listener
+// (section 05): its own, except for a transfer route whose methods include an upload and a
+// download, which renders a route for its uploads and one for its downloads, so that each counts
+// its concurrent requests apart. Each group keeps the fragment's order.
+func (r FragmentRoute) methodGroups() [][]string {
+	if r.traffic() != TrafficTransfer {
+		return [][]string{r.Methods}
+	}
+	var uploads, downloads []string
+	for _, method := range r.Methods {
+		if carriesABody(method) {
+			uploads = append(uploads, method)
+		} else {
+			downloads = append(downloads, method)
+		}
+	}
+	if len(uploads) == 0 || len(downloads) == 0 {
+		return [][]string{r.Methods}
+	}
+	return [][]string{uploads, downloads}
+}
+
+// carriesABody reports whether a request of the method carries a body, which makes it an upload
+// on a transfer route.
+func carriesABody(method string) bool {
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch
 }
