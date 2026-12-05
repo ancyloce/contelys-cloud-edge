@@ -40,14 +40,15 @@ routes:
     traffic: websocket
 `
 
-// environment is the environment of the authentication, limit and flood scenarios, with every kind
-// of route of the application hostname: routes to projects that need an authenticated caller,
-// Authoring's anonymous remainder, an anonymous route of Identity's own, and a WebSocket route to
-// the echo upstream that stands in for Collaboration. It holds an Edge instance, a stub Identity,
-// stubs of projects and of Collaboration that refuse a request without an internal token of that
-// Identity, and a stub of Authoring. Edge reaches Identity through identityProxy and projects
-// through the proxy of its stub, each of which injects failures. Edge's shared limits count in its
-// Valkey, and with a stub in Keycloak's place Edge publishes the routes to Keycloak.
+// environment is the environment that the authentication, header, WebSocket, limit and flood
+// scenarios share, with every kind of route of the application hostname: routes to projects that
+// need an authenticated caller, Authoring's anonymous remainder, an anonymous route of Identity's
+// own, and a WebSocket route to the echo upstream that stands in for Collaboration. It holds an
+// Edge instance, a stub Identity, stubs of projects and of Collaboration that refuse a request
+// without an internal token of that Identity, and a stub of Authoring. Edge reaches Identity
+// through identityProxy and projects through the proxy of its stub, each of which injects
+// failures. Edge's shared limits count in its Valkey, and with a stub in Keycloak's place Edge
+// publishes the routes to Keycloak.
 type environment struct {
 	identity      *identityStub
 	identityProxy *faultProxy

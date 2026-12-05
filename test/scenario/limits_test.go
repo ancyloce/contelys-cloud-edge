@@ -143,8 +143,8 @@ func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
 		keys[key] = true
 	}
 	// countedOn checks the counters of the routes whose id begins with prefix, on which each user
-	// sent at most most requests, sent in all, and returns them.
-	countedOn := func(prefix string, most, sent int) map[string]int {
+	// sent at most perUserAtMost requests, sent in all, and returns them.
+	countedOn := func(prefix string, perUserAtMost, sent int) map[string]int {
 		t.Helper()
 		counted := countersOf(env.valkey.counters(t), prefix)
 		if len(counted) == 0 {
@@ -157,8 +157,8 @@ func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
 				t.Errorf("a limit of %s* counts by the client address %s while Identity returns the limit key", prefix, value)
 			case !keys[value]:
 				t.Errorf("a limit of %s* counts by %q, which is no user's limit key", prefix, value)
-			case n > most:
-				t.Errorf("the limit key %s counted %d requests on %s*, more than the %d of its user", value, n, prefix, most)
+			case n > perUserAtMost:
+				t.Errorf("the limit key %s counted %d requests on %s*, more than the %d of its user", value, n, prefix, perUserAtMost)
 			}
 			uncounted -= counted[value]
 		}
@@ -293,12 +293,12 @@ func renderedRoute(t *testing.T, file map[string]any, prefix string) map[string]
 	return nil
 }
 
-// pluginOf is the configuration of the named plugin of a route of a rendered file.
-func pluginOf(t *testing.T, route map[string]any, name string) map[string]any {
+// pluginOf is the configuration of the named plugin of a route or a global rule of a rendered file.
+func pluginOf(t *testing.T, item map[string]any, name string) map[string]any {
 	t.Helper()
-	plugin, ok := route["plugins"].(map[string]any)[name].(map[string]any)
+	plugin, ok := item["plugins"].(map[string]any)[name].(map[string]any)
 	if !ok {
-		t.Fatalf("the route %v carries no plugin %s", route["id"], name)
+		t.Fatalf("%v carries no plugin %s", item["id"], name)
 	}
 	return plugin
 }

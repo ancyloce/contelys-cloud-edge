@@ -35,6 +35,10 @@ const (
 // refuses.
 const floodConnections = 3 * floodBurst
 
+// firstRefusalBound is how long a flood that goes on until the scenario ends it may run before its
+// first answer of 429. Its connections pass the lowered burst within the first second.
+const firstRefusalBound = 10 * time.Second
+
 // floodRule is the global rule of a rendered file that carries the local flood limits.
 func floodRule(t *testing.T, file map[string]any) map[string]any {
 	t.Helper()
@@ -58,7 +62,9 @@ func lowerFloodLimit(t *testing.T, out string) {
 }
 
 // target is what a scenario's requests reach: a client of the listener, how one request is sent
-// with it, and the status that answers a request that no limit refuses.
+// with it, and the status that answers a request that no limit refuses. A target looks up its
+// listener's address when it is made, on the test's goroutine, so that a flood can use it on
+// another.
 type target struct {
 	client   func() *http.Client
 	send     func(client *http.Client) (int, error)
@@ -79,8 +85,10 @@ func getOf(url string, header http.Header) func(client *http.Client) (int, error
 // getting is the target of GET requests with the header to path on the hostname of the external
 // listener, which the upstream's stub answers.
 func getting(t *testing.T, e *edge, hostname, path string, header http.Header) target {
+	t.Helper()
+	address := e.address(t, externalListener)
 	return target{
-		client:   func() *http.Client { return e.clientFor(t, externalListener, hostname) },
+		client:   func() *http.Client { return e.clientAt(address, hostname) },
 		send:     getOf("https://"+hostname+path, header),
 		admitted: stubStatus,
 	}
@@ -89,8 +97,10 @@ func getting(t *testing.T, e *edge, hostname, path string, header http.Header) t
 // handshaking is the target of WebSocket handshakes with the header to path on the application
 // hostname, each of which closes the connection once it is open.
 func handshaking(t *testing.T, e *edge, path string, header http.Header) target {
+	t.Helper()
+	address := e.address(t, externalListener)
 	return target{
-		client: func() *http.Client { return e.clientFor(t, externalListener, fixture.ApplicationHostname) },
+		client: func() *http.Client { return e.clientAt(address, fixture.ApplicationHostname) },
 		send: func(client *http.Client) (int, error) {
 			conn, response, err := dialWith(t, client, path, header)
 			switch {
@@ -385,8 +395,9 @@ func TestWhileAFloodIsRefusedOnOneRouteTheSameAddressIsRefusedOnEveryOther(t *te
 	done := make(chan result, 1)
 	probed, endFlood := context.WithCancel(t.Context())
 	defer endFlood()
+	projects := getting(t, env.edge, fixture.ApplicationHostname, "/api/v1/projects", nil)
 	go func() {
-		got, err := flood(getting(t, env.edge, fixture.ApplicationHostname, "/api/v1/projects", nil), until(probed.Done()), refused)
+		got, err := flood(projects, until(probed.Done()), refused)
 		done <- result{got, err}
 	}()
 
@@ -394,6 +405,8 @@ func TestWhileAFloodIsRefusedOnOneRouteTheSameAddressIsRefusedOnEveryOther(t *te
 	case <-refused:
 	case finished := <-done:
 		t.Fatalf("the flood ended without a refusal: %v, %d requests", finished.err, len(finished.statuses))
+	case <-time.After(firstRefusalBound):
+		t.Fatalf("the flood met no refusal within %s", firstRefusalBound)
 	}
 	// A few requests, fewer than the burst, so that a budget of their own would admit each.
 	const few = 5
@@ -425,10 +438,7 @@ func TestWhileAFloodIsRefusedOnOneRouteTheSameAddressIsRefusedOnEveryOther(t *te
 func TestAFloodOfRequestsThatMatchNoRouteIsRefusedOverTheLimit(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{edit: func(out string) { lowerFloodLimit(t, out) }})
-	nowhere := getting(t, env.edge, fixture.ApplicationHostname, noRoute, nil)
-	nowhere.admitted = http.StatusNotFound
-
-	got := floodWith(t, nowhere, 3)
+	got := floodWith(t, getting(t, env.edge, fixture.ApplicationHostname, noRoute, nil), 3)
 
 	refused, unmatched := countOf(got, http.StatusTooManyRequests), countOf(got, http.StatusNotFound)
 	t.Logf("%d requests: %d refused by the flood limits, %d answered 404", len(got), refused, unmatched)
@@ -439,9 +449,10 @@ func TestAFloodOfRequestsThatMatchNoRouteIsRefusedOverTheLimit(t *testing.T) {
 }
 
 // Design section 05, a point confirmed on the test baseline: the filter of the local flood limits
-// keeps them to the external listener. A flood of a deployable's calls on the internal listener,
-// and one of a probe's requests on the control listener, are each answered in full, however low the
-// limits are.
+// keeps them to the external listener, so a flood of a deployable's calls on the internal listener
+// is answered in full, however low the limits are. A flood of a probe's requests on the control
+// listener is answered in full too, but not by the filter's doing: APISIX serves its control API
+// from a server of its own, which runs no global rule.
 func TestTheLocalFloodLimitsCountNothingOnTheInternalAndControlListeners(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{edit: func(out string) { lowerFloodLimit(t, out) }})
