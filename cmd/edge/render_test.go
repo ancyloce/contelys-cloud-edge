@@ -104,8 +104,8 @@ identity:
 }
 
 // Design section 04: every external route with auth: required carries forward-auth with these
-// settings, and every external route carries request-id, so that the call to Identity always has a
-// request ID.
+// settings. The call to Identity always has a request ID, because the telemetry rule's request-id
+// runs before forward-auth (TestTheFileCarriesTheTelemetryRuleTheTraceCollectorAndTheMetricsRoute).
 func TestARouteThatRequiresAuthenticationCallsIdentityThroughTheLoopbackListener(t *testing.T) {
 	in := newInputs(t)
 	withIdentity(t, in)
@@ -127,7 +127,6 @@ routes:
 		"allow_degradation": false,
 		"timeout":           2000,
 	})
-	equal(t, "request-id", authenticated["request-id"], map[string]any{})
 
 	anonymous := file.routeWithURIs(t, "/api/v1/projects/*")["plugins"].(map[string]any)
 	if _, found := anonymous["forward-auth"]; found {
@@ -370,7 +369,6 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 		plugins := route["plugins"].(map[string]any)
 		delete(plugins, "limit-count")
 		equal(t, "plugins of "+name, plugins, map[string]any{
-			"request-id": map[string]any{},
 			"response-rewrite": map[string]any{"headers": map[string]any{"set": map[string]any{
 				"Strict-Transport-Security": "max-age=31536000",
 			}}},
@@ -456,6 +454,55 @@ func TestTheFileCarriesTheLocalFloodLimitsInOneGlobalRuleOfTheExternalListener(t
 				"_meta": external},
 			"limit-conn": map[string]any{"conn": 1500, "burst": 0, "default_conn_delay": 1, "key": "remote_addr",
 				"rejected_code": 429, "_meta": external},
+		},
+	})
+}
+
+// Design section 09, with the value of the defaults file: one global rule traces every request with
+// the always_on sampler, counts it under its route's name and gives it a request ID. The plugin
+// metadata sends the spans to the collector on the instance's own VM and makes the plugin write the
+// trace variables. The metrics route publishes the export of prometheus on the internal listener to
+// the collectors of the installation file alone.
+func TestTheFileCarriesTheTelemetryRuleTheTraceCollectorAndTheMetricsRoute(t *testing.T) {
+	in := newInputs(t)
+	in.InstallationOf(t, application.Installation{
+		ApplicationHostname:    fixture.ApplicationHostname,
+		AuthenticationHostname: fixture.AuthenticationHostname,
+		LoadBalancerAddresses:  []string{},
+		CollectorAddresses:     []string{"10.0.8.0/24"},
+	})
+	file := renderOK(t, in).apisix(t, edgeAddress)
+
+	var telemetry map[string]any
+	for _, rule := range file.items(t, "global_rules") {
+		if rule["id"] == "telemetry" {
+			telemetry = rule
+		}
+	}
+	equal(t, "the global rule telemetry", telemetry, map[string]any{
+		"id": "telemetry",
+		"plugins": map[string]any{
+			"opentelemetry": map[string]any{"sampler": map[string]any{"name": "always_on"}},
+			"prometheus":    map[string]any{"prefer_name": true},
+			"request-id":    map[string]any{},
+		},
+	})
+	equal(t, "plugin metadata", file.items(t, "plugin_metadata"), []map[string]any{{
+		"id":          "opentelemetry",
+		"set_ngx_var": true,
+		"collector":   map[string]any{"address": "host.docker.internal:4318"},
+		"resource":    map[string]any{"service.name": "edge"},
+	}})
+	metrics := file.routeWithURIs(t, "/edge/metrics")
+	equal(t, "the metrics route", metrics, map[string]any{
+		"id":      "internal.edge.670ddb0fa756",
+		"name":    "edge GET /edge/metrics",
+		"uris":    []any{"/edge/metrics"},
+		"methods": []any{"GET"},
+		"vars":    []any{[]any{"server_port", "==", internalListenerPort}},
+		"plugins": map[string]any{
+			"public-api":     map[string]any{"uri": "/apisix/prometheus/metrics"},
+			"ip-restriction": map[string]any{"whitelist": []any{"10.0.8.0/24"}},
 		},
 	})
 }
@@ -693,14 +740,22 @@ func TestConfigYamlRunsFileDrivenModeWithTheListenersOfTheDesign(t *testing.T) {
 	if got, want := nginx["http_configuration_snippet"].(string), "client_header_buffer_size 4k;\nlarge_client_header_buffers 4 16k;\nproxy_buffer_size 16k;\nproxy_busy_buffers_size 16k;\n"; !strings.HasPrefix(got, want) {
 		t.Errorf("header sizes: got %q, want it to start with %q", got, want)
 	}
-	// Design section 06: the access log carries no query string and no header of the request.
+	// Design sections 06 and 09: the access log is one JSON line with the trace and span
+	// identifiers, and carries no query string and no header of the request but the request ID.
 	equal(t, "access log", nginx["http"], map[string]any{
-		"access_log_format": `$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent $request_time $upstream_addr $upstream_status $upstream_response_time`,
+		"access_log_format": `{"time":"$time_iso8601","trace_id":"$opentelemetry_trace_id",` +
+			`"span_id":"$opentelemetry_span_id","http.request.header.x-request-id":"$apisix_request_id",` +
+			`"client.address":"$remote_addr","server.port":"$server_port","http.request.method":"$request_method",` +
+			`"url.path":"$uri","http.response.status_code":"$status","http.response.body.size":"$body_bytes_sent",` +
+			`"http.server.request.duration":"$request_time","apisix.upstream.address":"$upstream_addr",` +
+			`"apisix.upstream.status_code":"$upstream_status","apisix.upstream.duration":"$upstream_response_time"}`,
+		"access_log_format_escape": "json",
 	})
 
 	equal(t, "plugins", config["plugins"], []any{
-		"client-control", "forward-auth", "limit-conn", "limit-count", "limit-req", "mocking", "opentelemetry",
-		"prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite", "traffic-label",
+		"client-control", "forward-auth", "ip-restriction", "limit-conn", "limit-count", "limit-req", "mocking",
+		"opentelemetry", "prometheus", "proxy-rewrite", "public-api", "real-ip", "request-id", "response-rewrite",
+		"traffic-label",
 	})
 	equal(t, "plugin_attr", config["plugin_attr"], map[string]any{
 		"forward-auth": map[string]any{"http_client": "ngx_http_ffi_client"},
