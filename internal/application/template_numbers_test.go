@@ -24,8 +24,8 @@ import (
 var allowedNumbers = map[string]map[string]string{
 	"routeID": {"6": "a route's id carries the first 12 hexadecimal digits of the hash, 6 bytes (section 03)"},
 	"check":   {"65535": "the largest TCP port, which the rule of the instances file names"},
-	"classConnections": {"2002": "forward-auth's priority on the test baseline, above which a " +
-		"class's own limit of connections runs (section 05)"},
+	"localFloodLimits": {"2002": "forward-auth's priority on the test baseline, above which the " +
+		"local flood limits run (section 05)"},
 }
 
 func TestNoTemplateCarriesANumberOfItsOwn(t *testing.T) {

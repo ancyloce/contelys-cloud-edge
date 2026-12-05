@@ -245,15 +245,14 @@ type WebSocketClass struct {
 	UpstreamTimeoutsMS           TimeoutsMS `yaml:"upstream_timeouts_ms"`
 	IdleTimeoutS                 Seconds    `yaml:"idle_timeout_s"`
 	PerCallerHandshakesPerWindow int        `yaml:"per_caller_handshakes_per_window"`
-	// ConnectionsPerAddress is the most connections of one client address on one route. It counts
-	// beside the local flood limit's connections, which count across every route.
+	// ConnectionsPerAddress is the most connections of one client address on one route. It takes
+	// the place of the local flood limit's connections.
 	ConnectionsPerAddress int `yaml:"connections_per_address"`
 	SharedLimit           `yaml:",inline"`
 }
 
-// LocalFloodLimits are the limits of the external listener that each Edge instance counts in its
-// own memory, once for each client address across every route and every request that matches
-// none, before the call to Identity (section 05).
+// LocalFloodLimits are the limits of every external route that each Edge instance counts in its own
+// memory, by the client address, before the call to Identity (section 05).
 type LocalFloodLimits struct {
 	RequestsPerSecond int `yaml:"requests_per_second"`
 	// Burst is how many requests above the rate the limit delays to the rate instead of refusing.
@@ -281,7 +280,7 @@ type TransferClass struct {
 	UploadMaxBytes Bytes `yaml:"upload_max_bytes"`
 	// ConcurrentUploadsPerAddress and ConcurrentDownloadsPerAddress are the most open requests of
 	// one client address on one route: uploads, with a method that carries a body, and downloads,
-	// with any other method. They count beside the local flood limit's connections.
+	// with any other method. They take the place of the local flood limit's connections.
 	ConcurrentUploadsPerAddress   int `yaml:"concurrent_uploads_per_address"`
 	ConcurrentDownloadsPerAddress int `yaml:"concurrent_downloads_per_address"`
 	PerCallerRequestsPerWindow    int `yaml:"per_caller_requests_per_window"`

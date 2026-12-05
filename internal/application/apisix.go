@@ -6,18 +6,9 @@ import "time"
 // file-driven mode. Every value a fragment contributes sits in a typed field, so that it cannot
 // inject YAML.
 type ApisixFile struct {
-	Routes      []Route      `yaml:"routes"`
-	Upstreams   []Upstream   `yaml:"upstreams"`
-	SSLs        []SSL        `yaml:"ssls"`
-	GlobalRules []GlobalRule `yaml:"global_rules"`
-}
-
-// GlobalRule is one APISIX global rule. Its plugins run for every request of every listener, before
-// the plugins of the route that the request matches, and also for a request that matches no route,
-// unless a plugin's filter leaves the request out (section 05).
-type GlobalRule struct {
-	ID      string         `yaml:"id"`
-	Plugins map[string]any `yaml:"plugins"`
+	Routes    []Route    `yaml:"routes"`
+	Upstreams []Upstream `yaml:"upstreams"`
+	SSLs      []SSL      `yaml:"ssls"`
 }
 
 // routeIDs are the ids of the file's routes, in its order.
@@ -204,17 +195,14 @@ type LimitCount struct {
 }
 
 // PluginMeta is the part of a plugin's settings that APISIX reads for every plugin: here the
-// priority that orders the plugin among the route's others in the phase in which they run, and the
-// filter, a condition on the request's variables, without which the plugin skips the request.
+// priority that orders the plugin among the route's others in the phase in which they run.
 type PluginMeta struct {
-	Priority int     `yaml:"priority,omitempty"`
-	Filter   [][]any `yaml:"filter,omitempty"`
+	Priority int `yaml:"priority"`
 }
 
 // LimitReq is the configuration of the built-in limit-req plugin, a local flood limit: each Edge
-// instance counts the requests of each value of Key in its own memory, apart for each route or
-// global rule that carries the plugin, and delays a request above Rate to the rate while no more
-// than Burst wait, refusing the rest.
+// instance counts the requests of each value of Key on one route in its own memory, and delays a
+// request above Rate to the rate while no more than Burst wait, refusing the rest.
 type LimitReq struct {
 	Rate         int        `yaml:"rate"`
 	Burst        int        `yaml:"burst"`
@@ -223,10 +211,9 @@ type LimitReq struct {
 	Meta         PluginMeta `yaml:"_meta"`
 }
 
-// LimitConn is the configuration of the built-in limit-conn plugin, a local limit of connections:
-// each Edge instance counts the open requests of each value of Key in its own memory, apart for
-// each route or global rule that carries the plugin, a WebSocket connection for as long as it
-// lasts, and refuses one above Conn.
+// LimitConn is the configuration of the built-in limit-conn plugin, a local flood limit: each Edge
+// instance counts the open requests of each value of Key on one route in its own memory, a
+// WebSocket connection for as long as it lasts, and refuses one above Conn.
 type LimitConn struct {
 	Conn  int `yaml:"conn"`
 	Burst int `yaml:"burst"`

@@ -1,6 +1,7 @@
 package application
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,8 +18,8 @@ type classValues struct {
 	perCaller    int
 	perAddress   int
 	shared       SharedLimit
-	// connections is the class's own limit of connections per client address on one route, 0 for
-	// a class without one, and uploadConnections its limit for the uploads of a transfer route.
+	// connections is the class's own limit of connections per client address, 0 where the local
+	// flood limit's applies, and uploadConnections its limit for the uploads of a transfer route.
 	connections, uploadConnections int
 }
 
@@ -49,9 +50,9 @@ func (c TrafficClasses) of(class TrafficClass) classValues {
 }
 
 // withClass gives an external route the values of its traffic class: its timeouts, which take the
-// place of the upstream's, the limit of its body, the class's own limit of connections and its
-// shared limit. The uploads of a transfer route, which renders them apart from its downloads,
-// count by their own limit of connections.
+// place of the upstream's, the limit of its body, the local flood limits and its shared limit. The
+// uploads of a transfer route, which renders them apart from its downloads, count by their own
+// limit of connections.
 func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 	values := in.Defaults.TrafficClasses.of(class)
 	rendered.Timeout = values.timeouts
@@ -63,42 +64,24 @@ func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 	if values.uploadConnections > 0 && slices.ContainsFunc(rendered.Methods, carriesABody) {
 		values.connections = values.uploadConnections
 	}
-	if values.connections > 0 {
-		rendered.Plugins["limit-conn"] = classConnections(values.connections)
-	}
+	rendered.Plugins["limit-req"], rendered.Plugins["limit-conn"] = localFloodLimits(in.Defaults.LocalFlood, values)
 	rendered.Plugins["limit-count"] = sharedLimit(in, values, auth)
 	return rendered
 }
 
-// classConnections renders a class's own limit of connections per client address on one route
-// (section 05), refused with 429. It runs in the access phase before forward-auth, because its
-// priority lies above forward-auth's, so that a refused request costs Identity no call.
-func classConnections(connections int) LimitConn {
+// localFloodLimits renders the local flood limits of an external route (section 05): its requests
+// and its open connections, by the client address, each refused with 429. Both run in the access
+// phase before forward-auth, because their priority lies above forward-auth's, so that a flood is
+// refused before it costs Identity a call, and in APISIX's own order, limit-conn first. A class
+// with a limit of connections of its own counts by it in the place of the flood limit's.
+func localFloodLimits(flood LocalFloodLimits, values classValues) (LimitReq, LimitConn) {
 	// forward-auth's priority on the test baseline, APISIX 3.21.0.
 	const forwardAuthPriority = 2002
-	return LimitConn{Conn: connections, DefaultConnDelay: 1, Key: clientAddress,
+	requests := LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
 		RejectedCode: http.StatusTooManyRequests, Meta: PluginMeta{Priority: forwardAuthPriority + 1}}
-}
-
-// FloodRuleID is the id of the global rule that carries the local flood limits.
-const FloodRuleID = "local-flood-limits"
-
-// floodRule renders the local flood limits (section 05): the requests and the open connections of
-// each client address, which each Edge instance counts in its own memory once across every route of
-// the external listener and every request there that matches no route, each refused with 429. A
-// global rule runs before the plugins of a route, forward-auth's among them, so that a flood is
-// refused before it costs Identity a call. Each limit's filter keeps it to the external listener:
-// the internal and loopback listeners carry the calls of deployables and forward-auth's own calls,
-// which a flood limit by the client address must not count.
-func floodRule(in Inputs) GlobalRule {
-	flood := in.Defaults.LocalFlood
-	external := PluginMeta{Filter: onListener(in.Defaults.Listeners.ExternalPort)}
-	return GlobalRule{ID: FloodRuleID, Plugins: map[string]any{
-		"limit-req": LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
-			RejectedCode: http.StatusTooManyRequests, Meta: external},
-		"limit-conn": LimitConn{Conn: flood.Connections, DefaultConnDelay: 1, Key: clientAddress,
-			RejectedCode: http.StatusTooManyRequests, Meta: external},
-	}}
+	connections := LimitConn{Conn: cmp.Or(values.connections, flood.Connections), DefaultConnDelay: 1,
+		Key: clientAddress, RejectedCode: http.StatusTooManyRequests, Meta: PluginMeta{Priority: requests.Meta.Priority + 1}}
+	return requests, connections
 }
 
 // clientAddress is the variable that holds the client address, which an anonymous route's shared
