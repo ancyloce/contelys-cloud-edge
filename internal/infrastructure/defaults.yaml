@@ -68,6 +68,12 @@ health_checks:
   passive:
     bad_gateways: 1
 
+# Telemetry (section 09). Each Edge instance sends its spans over OTLP/HTTP to the OpenTelemetry
+# Collector on its own VM, which its container reaches through Docker's host gateway, at the port
+# of OTLP/HTTP.
+telemetry:
+  trace_collector: host.docker.internal:4318
+
 # The local flood limits of the external listener, one budget per client address and instance across
 # every route and every request that matches none, applied before the call to Identity (section 05).
 local_flood:
