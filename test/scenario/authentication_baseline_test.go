@@ -65,7 +65,7 @@ func TestWithoutTheFixedBodyForwardAuthRelaysIdentitysBodyAndReadsAllOfItIntoMem
 func TestTheFixedBodyEndsIdentitysAnswerAtItsFirstChunk(t *testing.T) {
 	t.Parallel()
 	timeout := defaults(t).TrafficClasses.Authentication.IdentityCallTimeoutMS.Duration()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	env.identity.answers(identityAnswer{status: http.StatusOK, bodyBytes: oversizedBody, stalls: true})
 
 	started := time.Now()
@@ -88,7 +88,7 @@ func TestTheFixedBodyEndsIdentitysAnswerAtItsFirstChunk(t *testing.T) {
 func TestWithoutItsConditionTheFixedBodyFollowsAnAnswerWithoutABodyAndTheCallFails(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{edit: editLoopback(t, func(route, _ map[string]any) {
-		delete(route["plugins"].(map[string]any)["response-rewrite"].(map[string]any), "vars")
+		delete(pluginOf(t, route, "response-rewrite"), "vars")
 	})})
 
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {

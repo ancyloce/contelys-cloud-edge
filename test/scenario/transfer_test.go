@@ -40,7 +40,8 @@ const contentPath = "/api/v1/content/a-file"
 // heldBytes of its body, because nginx postpones a shorter output, and then holds the rest until
 // the scenario releases it. Its server keeps nothing that it reads, unlike a stub's.
 type content struct {
-	stub     *stub
+	// port is where Edge reaches it through the host gateway.
+	port     int
 	received atomic.Int64
 	held     atomic.Int64
 	release  chan struct{}
@@ -49,7 +50,7 @@ type content struct {
 // startContent starts the upstream with a certificate for the name content from ca.
 func startContent(t *testing.T, ca *fixture.Authority) *content {
 	t.Helper()
-	c := &content{stub: &stub{slug: "content"}, release: make(chan struct{})}
+	c := &content{release: make(chan struct{})}
 	readiness := defaults(t).HealthChecks.ReadinessPath
 	_, _, pair := ca.Issue(t, "content")
 	listener, err := net.Listen("tcp", "0.0.0.0:0")
@@ -82,7 +83,7 @@ func startContent(t *testing.T, ca *fixture.Authority) *content {
 	})}
 	go server.Serve(tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{pair}}))
 	t.Cleanup(func() { server.Close() })
-	c.stub.port = listener.Addr().(*net.TCPAddr).Port
+	c.port = listener.Addr().(*net.TCPAddr).Port
 	return c
 }
 
@@ -115,7 +116,7 @@ func startTransfer(t *testing.T) transfer {
 	identity := startIdentity(t, ca)
 	content := startContent(t, ca)
 	shared := startValkey(t, ca, string(application.ValkeySlug))
-	out := setup{ca: ca, stubs: []*stub{content.stub}, identityPort: identity.port, valkey: shared,
+	out := setup{ca: ca, stubs: []*stub{{slug: "content", port: content.port}}, identityPort: identity.port, valkey: shared,
 		fragments: map[application.Slug]string{"content": contentFragment}}.render(t)
 	return transfer{identity: identity, content: content, edge: startEdge(t, ca, out), callers: new(atomic.Int64)}
 }
@@ -214,7 +215,7 @@ func (env transfer) downloadRequest(t *testing.T, query string) *http.Request {
 // body the scenario reads or leaves open.
 func (env transfer) download(t *testing.T, query string) *http.Response {
 	t.Helper()
-	return env.edge.get(t, externalListener, contentPath+"?"+query, env.downloadRequest(t, query).Header)
+	return env.edge.get(t, externalListener, contentPath+"?"+query, http.Header{"Cookie": {env.caller()}})
 }
 
 // V20 (design section 11), the upload size: an upload of the transfer class's upload size passes

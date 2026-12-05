@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"cmp"
 	"io"
 	"net/http"
 	"slices"
@@ -39,15 +40,15 @@ routes:
     traffic: websocket
 `
 
-// authenticated is the environment of the authentication scenarios, with every kind of route of the
-// application hostname: routes to projects that need an authenticated caller, Authoring's anonymous
-// remainder, an anonymous route of Identity's own, and a WebSocket route to the echo upstream that
-// stands in for Collaboration. It holds an Edge instance, a stub Identity, stubs of projects and
-// of Collaboration that refuse a request without an internal token of that Identity, and a stub of
-// Authoring. Edge reaches Identity through identityProxy and projects through the proxy of its
-// stub, each of which injects failures. Edge's shared limits count in its Valkey, and with a stub
-// in Keycloak's place Edge publishes the routes to Keycloak.
-type authenticated struct {
+// environment is the environment of the authentication, limit and flood scenarios, with every kind
+// of route of the application hostname: routes to projects that need an authenticated caller,
+// Authoring's anonymous remainder, an anonymous route of Identity's own, and a WebSocket route to
+// the echo upstream that stands in for Collaboration. It holds an Edge instance, a stub Identity,
+// stubs of projects and of Collaboration that refuse a request without an internal token of that
+// Identity, and a stub of Authoring. Edge reaches Identity through identityProxy and projects
+// through the proxy of its stub, each of which injects failures. Edge's shared limits count in its
+// Valkey, and with a stub in Keycloak's place Edge publishes the routes to Keycloak.
+type environment struct {
 	identity      *identityStub
 	identityProxy *faultProxy
 	projects      *stub
@@ -60,21 +61,19 @@ type authenticated struct {
 	out string
 }
 
-func startAuthenticated(t *testing.T) authenticated {
-	t.Helper()
-	return startEnvironment(t, options{})
-}
-
 // options choose what the environment holds beside its fixed part.
 type options struct {
 	// keycloak adds a stub in Keycloak's place, for which Edge renders the routes to Keycloak.
 	keycloak bool
 	// edit, when set, changes the rendered files in out before Edge starts.
 	edit func(out string)
+	// projectsFragment, when set, is the fragment of projects in the place of
+	// authenticatedFragment.
+	projectsFragment string
 }
 
 // startEnvironment starts the environment with what the options choose.
-func startEnvironment(t *testing.T, o options) authenticated {
+func startEnvironment(t *testing.T, o options) environment {
 	t.Helper()
 	ca := fixture.NewAuthority(t)
 	// Valkey presents a certificate of the scenario's authority for the name valkey, as every
@@ -95,7 +94,7 @@ func startEnvironment(t *testing.T, o options) authenticated {
 	out := setup{
 		ca: ca, stubs: []*stub{projects, authoring, collaboration}, identityPort: identityProxy.port,
 		fragments: map[application.Slug]string{
-			"projects":                authenticatedFragment,
+			"projects":                cmp.Or(o.projectsFragment, authenticatedFragment),
 			application.AuthoringSlug: authoringFragment,
 			application.IdentitySlug:  identityFragment,
 			"collaboration":           collaborationFragment,
@@ -105,21 +104,21 @@ func startEnvironment(t *testing.T, o options) authenticated {
 	if o.edit != nil {
 		o.edit(out)
 	}
-	return authenticated{
+	return environment{
 		identity: identity, identityProxy: identityProxy, projects: projects, authoring: authoring, collaboration: collaboration,
 		keycloak: keycloak, edge: startEdge(t, ca, out), valkey: shared, out: out,
 	}
 }
 
 // signedInRequest sends a request of the signed-in session to a route of projects.
-func (env authenticated) signedInRequest(t *testing.T) *http.Response {
+func (env environment) signedInRequest(t *testing.T) *http.Response {
 	t.Helper()
 	return env.edge.get(t, externalListener, "/api/v1/projects", http.Header{"Cookie": {signedIn}})
 }
 
 // settle sends enough requests for every worker process of the instance to have answered, so that a
 // reading of its memory afterwards compares like with like.
-func (env authenticated) settle(t *testing.T) {
+func (env environment) settle(t *testing.T) {
 	t.Helper()
 	for range 50 {
 		if got := env.signedInRequest(t).StatusCode; got != stubStatus {
@@ -147,7 +146,7 @@ func bodyOf(t *testing.T, response *http.Response) string {
 // session cookie.
 func TestAnAuthenticatedRequestReachesItsDeployableWithIdentitysTokenAndWithoutTheCookie(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 
 	response := env.edge.get(t, externalListener, "/api/v1/projects/42", http.Header{"Cookie": {signedIn}})
 
@@ -176,7 +175,7 @@ func TestAnAuthenticatedRequestReachesItsDeployableWithIdentitysTokenAndWithoutT
 // calls Identity with Edge's certificate from outside the instance.
 func TestTheRouteToIdentitysAuthenticationEndpointAnswersOnNoListenerOfTheNetwork(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	path := env.identity.values.AuthenticationPath
 
 	if got := env.edge.get(t, externalListener, path, http.Header{"Cookie": {signedIn}}).StatusCode; got != http.StatusNotFound {
@@ -195,7 +194,7 @@ func TestTheRouteToIdentitysAuthenticationEndpointAnswersOnNoListenerOfTheNetwor
 // Identity.
 func TestARequestThatIdentityRefusesReachesNoDeployableAndReturnsIdentitysStatusWithoutItsBody(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	cases := []struct {
 		name      string
 		cookie    string
@@ -243,7 +242,7 @@ func TestARequestThatIdentityRefusesReachesNoDeployableAndReturnsIdentitysStatus
 // header of the request reaches Identity.
 func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	const (
 		origin      = "https://" + fixture.ApplicationHostname
 		traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -297,7 +296,7 @@ func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t
 // A status of 300 or above is relayed, and no domain service is called.
 func TestAStatusOutsideIdentitysContractAdmitsOnlyWithItsTokenOrIsRelayed(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	call := func(status int) *http.Response {
 		env.identity.answers(identityAnswer{status: status, header: http.Header{"Location": {"https://elsewhere.example.test/"}}})
 		return env.signedInRequest(t)
@@ -344,7 +343,7 @@ func TestAStatusOutsideIdentitysContractAdmitsOnlyWithItsTokenOrIsRelayed(t *tes
 // status below 300 (V01).
 func TestAnAnswerThatAdmitsWithoutATokenReachesTheDeployableWithoutAuthorizationAndIsRefused(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 
 	for i, status := range []int{http.StatusOK, http.StatusCreated, http.StatusNoContent} {
 		env.identity.answers(identityAnswer{status: status, withoutToken: true})
@@ -370,7 +369,7 @@ func TestAnAnswerThatAdmitsWithoutATokenReachesTheDeployableWithoutAuthorization
 // caller sent, so an answer without it leaves the request without a limit key.
 func TestALimitKeyOfTheCallersOwnNeverReachesTheDeployable(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	name := env.identity.values.LimitKeyHeader
 
 	for i, c := range []struct {
@@ -411,25 +410,25 @@ func TestAnIdentityThatIsSlowSilentOrGoneNeverAdmitsAndNeverGives504(t *testing.
 
 	for _, c := range []struct {
 		name          string
-		fail          func(env authenticated)
+		fail          func(env environment)
 		want          int
 		atLeast, less time.Duration
 		// calls is how many calls Identity receives during the failure.
 		calls int
 	}{
-		{"Identity does not answer", func(env authenticated) { env.identityProxy.inject(answersNothing, 0) },
+		{"Identity does not answer", func(env environment) { env.identityProxy.inject(answersNothing, 0) },
 			http.StatusServiceUnavailable, timeout - early, timeout + slack, 0},
-		{"Identity's own handling runs long", func(env authenticated) { env.identity.answers(identityAnswer{after: late}) },
+		{"Identity's own handling runs long", func(env environment) { env.identity.answers(identityAnswer{after: late}) },
 			http.StatusServiceUnavailable, timeout - early, timeout + slack, 1},
-		{"Identity's answer travels slowly", func(env authenticated) { env.identityProxy.inject(answersLate, late) },
+		{"Identity's answer travels slowly", func(env environment) { env.identityProxy.inject(answersLate, late) },
 			http.StatusServiceUnavailable, timeout - early, timeout + slack, -1},
 		// At once: long before any timeout.
-		{"Identity refuses the connection", func(env authenticated) { env.identityProxy.inject(refusesConnections, 0) },
+		{"Identity refuses the connection", func(env environment) { env.identityProxy.inject(refusesConnections, 0) },
 			http.StatusBadGateway, 0, timeout / 2, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			env := startAuthenticated(t)
+			env := startEnvironment(t, options{})
 			if got := env.signedInRequest(t).StatusCode; got != stubStatus {
 				t.Fatalf("before the failure: got %d, want the answer of projects", got)
 			}
@@ -473,7 +472,7 @@ const (
 // written down before the run.
 func TestAnOversizedAnswerOfIdentityStaysOutOfEdgesMemoryAndAwayFromTheCaller(t *testing.T) {
 	t.Parallel()
-	env := startAuthenticated(t)
+	env := startEnvironment(t, options{})
 	env.settle(t)
 	admitted := len(env.projects.recorded())
 	before := env.edge.peakMemory(t)

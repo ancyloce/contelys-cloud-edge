@@ -390,25 +390,42 @@ func TestAFileWithoutTheEndMarkerIsRetriedAtTheNextPoll(t *testing.T) {
 }
 
 // expectApplied fails unless the route on archivePath answers within one polling interval and
-// applyMargin of since. Each worker process applies the file on its own, so once that time has
-// passed it also expects the route on new connections, which nginx spreads over its workers.
+// applyMargin of since, on every worker process.
 func (e *edge) expectApplied(t *testing.T, since time.Time) {
 	t.Helper()
-	deadline := since.Add(pollingInterval + applyMargin)
-	for e.get(t, externalListener, archivePath, nil).StatusCode != stubStatus {
+	first := waitApplied(t, since, "the change", func() bool {
+		return e.get(t, externalListener, archivePath, nil).StatusCode == stubStatus
+	})
+	t.Logf("applied %v after the change", first.Round(10*time.Millisecond))
+}
+
+// requestsOnEveryWorker is how many requests a scenario sends to find a change on every worker
+// process of an instance, each on a new connection, which nginx spreads over its workers.
+const requestsOnEveryWorker = 8
+
+// waitApplied fails unless answers holds within one polling interval and applyMargin of since, and
+// returns how long it took to hold first. Each worker process applies a file at its own poll, and
+// no request can choose the worker that answers it, so no answer says that every worker has applied
+// the file. Once one has, waitApplied waits out that time, after which every worker has polled, and
+// requires answers to hold for requestsOnEveryWorker more requests.
+func waitApplied(t *testing.T, since time.Time, what string, answers func() bool) time.Duration {
+	t.Helper()
+	limit := pollingInterval + applyMargin
+	deadline := since.Add(limit)
+	for !answers() {
 		if time.Now().After(deadline) {
-			t.Fatalf("the change was not applied within %v", pollingInterval+applyMargin)
+			t.Fatalf("%s was not applied within %v", what, limit)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	first := time.Since(since)
 	time.Sleep(time.Until(deadline))
-	for i := range 8 {
-		if got := e.get(t, externalListener, archivePath, nil).StatusCode; got != stubStatus {
-			t.Fatalf("%s on connection %d after %v: got %d", archivePath, i+1, pollingInterval+applyMargin, got)
+	for i := range requestsOnEveryWorker {
+		if !answers() {
+			t.Fatalf("%s: request %d after %v does not find it applied", what, i+1, limit)
 		}
 	}
-	t.Logf("applied %v after the change", first.Round(10*time.Millisecond))
+	return first
 }
 
 // expectNotApplied fails if, at any time within d, the route on archivePath answers or the current
