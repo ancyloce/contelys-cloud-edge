@@ -411,6 +411,9 @@ type setup struct {
 	stubs                 []*stub
 	fragments             map[application.Slug]string
 	loadBalancerAddresses []string
+	// collectorAddresses are the addresses of the telemetry collectors that the installation file
+	// lists, which the metrics route admits.
+	collectorAddresses []string
 	// identityPort is the port at which Edge reaches Identity through the host gateway. Without it
 	// the installation has no Identity. keycloakPort is the same for Keycloak.
 	identityPort, keycloakPort int
@@ -497,7 +500,12 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 	instances[application.ValkeySlug] = []application.Instance{{Address: hostGateway, Port: shared.port, Weight: 1}}
 	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), shared.password+"\n")
 	in.Instances(t, instances)
-	in.Installation(t, s.loadBalancerAddresses...)
+	in.InstallationOf(t, application.Installation{
+		ApplicationHostname:    fixture.ApplicationHostname,
+		AuthenticationHostname: fixture.AuthenticationHostname,
+		LoadBalancerAddresses:  append([]string{}, s.loadBalancerAddresses...),
+		CollectorAddresses:     append([]string{}, s.collectorAddresses...),
+	})
 	for slug, fragment := range s.fragments {
 		in.Fragment(t, string(slug), fragment)
 		if slug != application.AuthoringSlug {

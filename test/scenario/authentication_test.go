@@ -58,6 +58,8 @@ type environment struct {
 	keycloak      *stub
 	edge          *edge
 	valkey        *valkey
+	// telemetry, when the options ask for it, holds the telemetry products that watch Edge.
+	telemetry *telemetry
 	// out holds the rendered files that the instance mounts.
 	out string
 }
@@ -71,6 +73,10 @@ type options struct {
 	// projectsFragment, when set, is the fragment of projects in the place of
 	// authenticatedFragment.
 	projectsFragment string
+	// telemetry adds the telemetry products, which start before Edge: the collector, to which Edge
+	// sends its spans, Prometheus, the only address that the metrics route admits, the
+	// blackbox_exporter and the Valkey exporter.
+	telemetry bool
 }
 
 // startEnvironment starts the environment with what the options choose.
@@ -92,6 +98,12 @@ func startEnvironment(t *testing.T, o options) environment {
 	projects.proxy = startFaultProxy(t, projects.port)
 	authoring := startStub(t, ca, application.AuthoringSlug, string(application.AuthoringSlug))
 	collaboration := startEchoStub(t, ca, "collaboration", identity)
+	var watching *telemetry
+	var collectors []string
+	if o.telemetry {
+		watching = startTelemetry(t, ca, shared, fixture.Revision)
+		collectors = []string{watching.prometheusAddress}
+	}
 	out := setup{
 		ca: ca, stubs: []*stub{projects, authoring, collaboration}, identityPort: identityProxy.port,
 		fragments: map[application.Slug]string{
@@ -100,15 +112,22 @@ func startEnvironment(t *testing.T, o options) environment {
 			application.IdentitySlug:  identityFragment,
 			"collaboration":           collaborationFragment,
 		},
-		valkey: shared, keycloakPort: keycloakPort,
+		valkey: shared, keycloakPort: keycloakPort, collectorAddresses: collectors,
 	}.render(t)
+	if watching != nil {
+		watching.receiveSpans(t, out)
+	}
 	if o.edit != nil {
 		o.edit(out)
 	}
-	return environment{
+	env := environment{
 		identity: identity, identityProxy: identityProxy, projects: projects, authoring: authoring, collaboration: collaboration,
-		keycloak: keycloak, edge: startEdge(t, ca, out), valkey: shared, out: out,
+		keycloak: keycloak, edge: startEdge(t, ca, out), valkey: shared, telemetry: watching, out: out,
 	}
+	if watching != nil {
+		watching.watch(t, env.edge)
+	}
+	return env
 }
 
 // signedInRequest sends a request of the signed-in session to a route of projects.
@@ -240,7 +259,8 @@ func TestARequestThatIdentityRefusesReachesNoDeployableAndReturnsIdentitysStatus
 // Design section 04: forward-auth sends Identity the cookie, the Origin, the trace context and the
 // request ID, and the original method, scheme, host and URI, which the loopback route passes on
 // because the loopback address is the one address that Edge trusts for forwarded headers. No other
-// header of the request reaches Identity.
+// header of the request reaches Identity. The trace context names the caller's trace, with the span
+// of Edge's telemetry rule as the parent (section 09).
 func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{})
@@ -270,7 +290,7 @@ func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t
 		t.Errorf("request line: got %s %s", call.Method, call.RequestURI)
 	}
 	for name, want := range map[string]string{
-		"Cookie": signedIn, "Origin": origin, "Traceparent": traceparent, "Tracestate": tracestate,
+		"Cookie": signedIn, "Origin": origin, "Tracestate": tracestate,
 		"X-Forwarded-Method": http.MethodPost,
 		"X-Forwarded-Proto":  "https",
 		"X-Forwarded-Host":   fixture.ApplicationHostname,
@@ -280,6 +300,13 @@ func TestIdentityReceivesTheCredentialTheTraceContextAndTheOriginalRequestLine(t
 		if got := call.Header.Get(name); got != want {
 			t.Errorf("%s: Identity received %q, want %q", name, got, want)
 		}
+	}
+
+	sent := traceparentPattern.FindStringSubmatch(traceparent)
+	if got := traceparentPattern.FindStringSubmatch(call.Header.Get("Traceparent")); got == nil ||
+		got[1] != sent[1] || got[2] == sent[2] || got[3] != sent[3] {
+		t.Errorf("Traceparent: Identity received %q, want the trace of %q under a span of Edge's",
+			call.Header.Get("Traceparent"), traceparent)
 	}
 
 	// The caller sent no request ID, so Edge added one, and the call to Identity carries the one of

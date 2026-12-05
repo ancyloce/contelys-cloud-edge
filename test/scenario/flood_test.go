@@ -42,12 +42,18 @@ const firstRefusalBound = 10 * time.Second
 // floodRule is the global rule of a rendered file that carries the local flood limits.
 func floodRule(t *testing.T, file map[string]any) map[string]any {
 	t.Helper()
+	return globalRule(t, file, application.FloodRuleID)
+}
+
+// globalRule is the global rule with the id in a decoded apisix.yaml.
+func globalRule(t *testing.T, file map[string]any, id string) map[string]any {
+	t.Helper()
 	for _, item := range file["global_rules"].([]any) {
-		if rule := item.(map[string]any); rule["id"] == application.FloodRuleID {
+		if rule := item.(map[string]any); rule["id"] == id {
 			return rule
 		}
 	}
-	t.Fatalf("the rendered file holds no global rule %s", application.FloodRuleID)
+	t.Fatalf("the rendered file holds no global rule %s", id)
 	return nil
 }
 

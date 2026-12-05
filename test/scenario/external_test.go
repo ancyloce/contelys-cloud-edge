@@ -109,7 +109,8 @@ func authoringAndProjects(ca *fixture.Authority, authoring, projects *stub) setu
 // V12, on the external listener: a request reaches its domain service byte for byte, its request
 // line, its header lines in their order, with the letters and the spaces of each, and its body,
 // except the headers that Edge writes in place of the client's: Host, which carries the domain
-// service's name, the forwarded headers, X-Real-IP and the request ID. A path that nginx had to
+// service's name, the forwarded headers, X-Real-IP, the request ID and the trace context of Edge's
+// span. A path that nginx had to
 // normalize arrives normalized and decoded (section 06). nginx frames the body itself: it writes
 // Content-Length, with the client's value, ahead of the client's header lines, and drops
 // Connection, which concerns the client's connection alone.
@@ -171,6 +172,9 @@ func TestAnExternalRequestReachesItsDomainServiceByteForByte(t *testing.T) {
 		if got := written["x-request-id"]; len(got) != 1 || got[0] == "" {
 			t.Errorf("POST %s: X-Request-Id %q, want one request ID of Edge's own", c.sent, got)
 		}
+		if got := written["traceparent"]; len(got) != 1 || !traceparentPattern.MatchString(got[0]) {
+			t.Errorf("POST %s: traceparent %q, want the one of Edge's span", c.sent, got)
+		}
 		if received != body {
 			t.Errorf("POST %s: body: got %q, want %q", c.sent, received, body)
 		}
@@ -179,7 +183,7 @@ func TestAnExternalRequestReachesItsDomainServiceByteForByte(t *testing.T) {
 
 // writtenByEdge are the headers, in lower case, that Edge writes on an external request in place of
 // the client's (section 06).
-var writtenByEdge = []string{"host", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-real-ip", "x-request-id"}
+var writtenByEdge = []string{"host", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-real-ip", "x-request-id", "traceparent"}
 
 func TestAnUpstreamWhoseCertificateCarriesAnotherNameIsNeverCalled(t *testing.T) {
 	t.Parallel()
