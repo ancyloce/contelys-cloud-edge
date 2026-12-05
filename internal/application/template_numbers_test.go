@@ -22,8 +22,9 @@ import (
 // allowedNumbers are the other numbers that the package may carry, by the function that carries
 // them and with the reason. None of them is a value that an installation tunes.
 var allowedNumbers = map[string]map[string]string{
-	"routeID": {"6": "a route's id carries the first 12 hexadecimal digits of the hash, 6 bytes (section 03)"},
-	"check":   {"65535": "the largest TCP port, which the rule of the instances file names"},
+	"digest": {"6": "a route's id and a shared limit's group carry the first 12 hexadecimal digits " +
+		"of the hash, 6 bytes (sections 03 and 05)"},
+	"check": {"65535": "the largest TCP port, which the rule of the instances file names"},
 	"classConnections": {"2002": "forward-auth's priority on the test baseline, above which a " +
 		"class's own limit of connections runs (section 05)"},
 }
@@ -56,7 +57,7 @@ func upstream(slug Slug) Upstream {
 	return Upstream{ID: string(slug), Retries: 0, Timeout: 30, Nodes: make([]Node, 1)}
 }
 
-func routeID() string { return hash()[:6] }
+func digest() string { return hash()[:6] }
 
 var bodyMax = 8.5e6
 `

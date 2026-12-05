@@ -183,10 +183,13 @@ func (t TimeoutsMS) rendered() *Timeouts {
 
 // LimitCount is the configuration of the built-in limit-count plugin, which Edge renders only as a
 // shared limit: with its redis policy, whose counters every Edge instance shares in Valkey (section
-// 05). APISIX ties each counter to the route's id and to these settings, so a change of them
-// starts the route's counters anew.
+// 05). Every route that names the same group counts in the group's counters, and APISIX refuses a
+// route whose settings differ from those that its worker read first for the group.
 type LimitCount struct {
-	Count int `yaml:"count"`
+	// Group names the counters of the limit, which the routes of one traffic class share (Q84 of
+	// Edge's plan).
+	Group string `yaml:"group"`
+	Count int    `yaml:"count"`
 	// TimeWindow is the window over which the limit counts.
 	TimeWindow Seconds `yaml:"time_window"`
 	// Key names the variable whose value the limit counts by. Where it is empty, the plugin counts by

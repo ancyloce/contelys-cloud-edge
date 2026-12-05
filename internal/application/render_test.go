@@ -62,7 +62,7 @@ func validInputs() application.Inputs {
 		},
 		Instances: application.Instances{
 			"edge":     {{Address: "10.0.0.5", Port: 9443, Weight: 1}},
-			"projects": {{Address: "10.0.1.1", Port: 8443, Weight: 1}, {Address: "projects-2.internal.test", Port: 8443, Weight: 0}},
+			"projects": {{Address: "10.0.1.1", Port: 8443, Weight: 1}, {Address: "10.0.1.2", Port: 8443, Weight: 0}},
 			"valkey":   {{Address: "127.0.0.1", Port: 6380, Weight: 1}},
 		},
 		Installation: application.Installation{
@@ -295,6 +295,14 @@ func TestEachRuleRefusesItsFixtureAndNothingIsWritten(t *testing.T) {
 		{"an instance without an address", func(in *application.Inputs) {
 			in.Instances["projects"][0].Address = ""
 		}, false, "the instances file: projects, instance 1: the address is empty"},
+		// At a DNS name APISIX can count an instance that its checks found unhealthy as healthy again
+		// after a rendering (section 03, Q85 of Edge's plan).
+		{"an instance at a DNS name", func(in *application.Inputs) {
+			in.Instances["projects"][1].Address = "projects-2.internal.test"
+		}, false, `the instances file: projects, instance 2: "projects-2.internal.test" is no IP address`},
+		{"Valkey at a DNS name", func(in *application.Inputs) {
+			in.Instances["valkey"][0].Address = "valkey.internal.test"
+		}, false, `the instances file: valkey, instance 1: "valkey.internal.test" is no IP address`},
 		{"a port below 1", func(in *application.Inputs) {
 			in.Instances["projects"][1].Port = 0
 		}, false, "the instances file: projects, instance 2: 0 is not a port"},

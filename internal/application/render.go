@@ -246,8 +246,14 @@ var outsideTheReservedPrefixes = [][]any{
 // [a-zA-Z0-9._-].
 func routeID(on listener, slug Slug, paths, methods []string) string {
 	sortedPaths, sortedMethods := slices.Sorted(slices.Values(paths)), slices.Sorted(slices.Values(methods))
-	sum := sha256.Sum256([]byte(strings.Join(slices.Concat(sortedPaths, sortedMethods), "\n")))
-	return string(on) + "." + string(slug) + "." + hex.EncodeToString(sum[:6])
+	return string(on) + "." + string(slug) + "." + digest([]byte(strings.Join(slices.Concat(sortedPaths, sortedMethods), "\n")))
+}
+
+// digest is the first 12 hexadecimal digits of the SHA-256 hash of text, which a route's id and a
+// shared limit's group end with.
+func digest(text []byte) string {
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:6])
 }
 
 // listener names the listener that carries a route, as the route's id begins with it. The control

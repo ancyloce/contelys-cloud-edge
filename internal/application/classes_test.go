@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
@@ -126,6 +127,52 @@ func TestEachCombinationOfAuthAndTrafficRendersThePluginsAndValuesOfItsClass(t *
 				t.Errorf("body limit %v, want %d", route.Plugins["client-control"], c.body)
 			}
 		})
+	}
+}
+
+// Section 05 (Q84 of Edge's plan): the routes of one traffic class share each of its shared limits,
+// one counter for the routes that need an authenticated caller and one for the anonymous ones, as
+// limit-count's group makes them. A group's name begins with the class and what the limit counts
+// by, and ends with a digest of the limit's settings, because APISIX refuses a route whose settings
+// differ from those that its worker first read for the group: a change of them renders a new group,
+// whose counters start anew.
+func TestTheRoutesOfOneClassShareEachOfItsSharedLimits(t *testing.T) {
+	in := classInputs()
+	// A second route of the api class that needs an authenticated caller.
+	projects := slices.IndexFunc(in.Fragments, func(f application.Fragment) bool { return f.Slug == "projects" })
+	in.Fragments[projects].Routes = append(slices.Clone(in.Fragments[projects].Routes),
+		application.FragmentRoute{Paths: []string{"/api/v1/projects"}, Methods: []string{"POST"}})
+	groups := map[string]string{}
+	for name, route := range renderedRoutes(t, in) {
+		limit, limited := route.Plugins["limit-count"].(application.LimitCount)
+		if !limited {
+			continue
+		}
+		groups[name] = limit.Group
+	}
+	same := func(group string, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if groups[name] != groups[names[0]] || !strings.HasPrefix(groups[name], group+".") {
+				t.Errorf("%s counts in the group %q, want the one group %s.* of %s", name, groups[name], group, names[0])
+			}
+		}
+	}
+	same("api.caller", "projects GET /api/v1/projects", "projects POST /api/v1/projects")
+	same("api.address", "projects HEAD /api/v1/projects")
+	same("transfer.caller", "projects PUT /api/v1/projects/*", "projects GET /api/v1/projects/*")
+	same("websocket.caller", "collaboration GET /api/v1/collaboration/documents/*")
+	same("authentication.address", "identity POST /api/identity/v1/registrations",
+		"keycloak GET /realms/contelys/protocol/openid-connect/auth")
+	if distinct := len(slices.Compact(slices.Sorted(maps.Values(groups)))); distinct != 5 {
+		t.Errorf("the routes count in %d groups, want 5: %v", distinct, groups)
+	}
+
+	changed := in
+	changed.Defaults.TrafficClasses.API.PerCallerRequestsPerWindow++
+	after := renderedRoutes(t, changed)["projects GET /api/v1/projects"].Plugins["limit-count"].(application.LimitCount)
+	if after.Group == groups["projects GET /api/v1/projects"] || !strings.HasPrefix(after.Group, "api.caller.") {
+		t.Errorf("after a change of the count the group is %q, want a new group api.caller.*", after.Group)
 	}
 }
 

@@ -27,6 +27,11 @@ func check(in Inputs) error {
 			switch {
 			case instance.Address == "":
 				return fmt.Errorf("the instances file: %s, instance %d: the address is empty", slug, i+1)
+			// At a DNS name APISIX 3.21.0 can count an instance that its checks found unhealthy as
+			// healthy again after a rendering (section 03, Q85 of Edge's plan). Edge's own instances get no
+			// upstream, so no check counts them.
+			case slug != EdgeSlug && !isIPAddress(instance.Address):
+				return fmt.Errorf("the instances file: %s, instance %d: %q is no IP address", slug, i+1, instance.Address)
 			case instance.Port < 1 || instance.Port > 65535:
 				return fmt.Errorf("the instances file: %s, instance %d: %d is not a port", slug, i+1, instance.Port)
 			case instance.Weight != 0 && instance.Weight != 1:
@@ -89,4 +94,10 @@ func requiresAuthentication(fragments []Fragment) bool {
 			return route.auth() == AuthRequired
 		})
 	})
+}
+
+// isIPAddress reports whether address is an IPv4 or IPv6 address, and no DNS name.
+func isIPAddress(address string) bool {
+	_, err := netip.ParseAddr(address)
+	return err == nil
 }

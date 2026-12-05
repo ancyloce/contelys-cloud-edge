@@ -1,6 +1,7 @@
 package application
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 	if values.connections > 0 {
 		rendered.Plugins["limit-conn"] = classConnections(values.connections)
 	}
-	rendered.Plugins["limit-count"] = sharedLimit(in, values, auth)
+	rendered.Plugins["limit-count"] = sharedLimit(in, class, values, auth)
 	return rendered
 }
 
@@ -110,20 +111,26 @@ func floodRule(in Inputs) GlobalRule {
 // limit counts by.
 const clientAddress = "remote_addr"
 
-// sharedLimit renders the shared limit of an external route, whose counters every Edge instance
-// shares in Valkey (section 05). A route that needs an authenticated caller counts by the limit key
-// that forward-auth set from Identity's answer, and an anonymous route by the client address. The
-// limit reaches Valkey over TLS at the one address of the instances file, verifies Valkey's
-// certificate against the trust store of config.yaml and the one name that every Valkey
+// sharedLimit renders the shared limit of an external route of the class, whose counters every Edge
+// instance shares in Valkey (section 05). A route that needs an authenticated caller counts by the
+// limit key that forward-auth set from Identity's answer, and an anonymous route by the client
+// address. The limit reaches Valkey over TLS at the one address of the instances file, verifies
+// Valkey's certificate against the trust store of config.yaml and the one name that every Valkey
 // certificate carries, and presents Edge's user and password. While Valkey cannot be reached the
 // limit lets requests pass, and a request over it is answered 429.
-func sharedLimit(in Inputs, values classValues, auth Auth) LimitCount {
+//
+// The routes of the class that count by the same value share the limit's counters (Q84 of Edge's
+// plan): the group's name is the class, what the limit counts by, and a digest of the limit's
+// settings. APISIX keeps the settings that each worker read first for a group and refuses a route
+// whose settings differ, also after a new rendering, so a change of them names a new group, whose
+// counters start anew.
+func sharedLimit(in Inputs, class TrafficClass, values classValues, auth Auth) LimitCount {
 	valkey := in.Instances[ValkeySlug][0]
-	count, key := values.perAddress, clientAddress
+	count, key, basis := values.perAddress, clientAddress, "address"
 	if auth == AuthRequired {
-		count, key = values.perCaller, headerVariable(in.Defaults.Identity.LimitKeyHeader)
+		count, key, basis = values.perCaller, headerVariable(in.Defaults.Identity.LimitKeyHeader), "caller"
 	}
-	return LimitCount{
+	limit := LimitCount{
 		Count:            count,
 		TimeWindow:       values.shared.WindowS,
 		Key:              key,
@@ -140,6 +147,8 @@ func sharedLimit(in Inputs, values classValues, auth Auth) LimitCount {
 		RedisSSLVerify:   true,
 		RedisServerName:  string(ValkeySlug),
 	}
+	limit.Group = string(class) + "." + basis + "." + digest(fmt.Appendf(nil, "%+v", limit))
+	return limit
 }
 
 // headerVariable is the nginx variable that holds a request header, such as
