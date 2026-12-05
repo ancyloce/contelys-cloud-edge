@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ancyloce/contelys-cloud-edge/internal/application"
 )
 
 // These scenarios confirm on the test baseline the points that the authentication of design section
@@ -127,17 +129,13 @@ func TestALoopbackConnectTimeoutBelowForwardAuthsGivesTheCaller504(t *testing.T)
 }
 
 // Identity's contract requires a request ID on every call and answers a call without one with 503,
-// which the stub does too. An external route without request-id sends none unless the caller did,
-// so every external route carries the plugin.
-func TestWithoutRequestIDOnTheRouteTheCallToIdentityBreaksItsContract(t *testing.T) {
+// which the stub does too. Without request-id Edge sends none unless the caller did, so the
+// telemetry rule carries the plugin for every request.
+func TestWithoutRequestIDTheCallToIdentityBreaksItsContract(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{edit: func(out string) {
 		editRendered(t, out, func(file map[string]any) {
-			for _, item := range file["routes"].([]any) {
-				if plugins, hasPlugins := item.(map[string]any)["plugins"].(map[string]any); hasPlugins {
-					delete(plugins, "request-id")
-				}
-			}
+			delete(globalRule(t, file, application.TelemetryRuleID)["plugins"].(map[string]any), "request-id")
 		})
 	}})
 

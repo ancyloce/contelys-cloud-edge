@@ -41,13 +41,13 @@ func withEveryKindOfInstance(in *application.Inputs) {
 	in.Instances[application.KeycloakSlug] = []application.Instance{{Address: "10.0.5.1", Port: 8443, Weight: 1}}
 }
 
-// internalRoutes are the rendered routes of the internal listener, which listens on port, but the
-// fixed-response route, by their upstream.
+// internalRoutes are the rendered routes of the internal listener, which listens on port, by their
+// upstream, but the fixed-response route and the metrics route, which a plugin answers.
 func internalRoutes(file application.ApisixFile, port int) map[string]application.Route {
 	onInternal := []any{"server_port", "==", port}
 	routes := map[string]application.Route{}
 	for _, route := range file.Routes {
-		if route.ID != application.RevisionRouteID && slices.ContainsFunc(route.Vars, func(condition []any) bool {
+		if route.UpstreamID != "" && slices.ContainsFunc(route.Vars, func(condition []any) bool {
 			return slices.Equal(condition, onInternal)
 		}) {
 			routes[route.UpstreamID] = route

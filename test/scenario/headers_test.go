@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"regexp"
@@ -222,43 +223,57 @@ func TestIdentitysOwnAnonymousRoutesReceiveTheCookieAndNothingForged(t *testing.
 	}
 }
 
-// The lines of Edge's two logs, as its container writes them to its output: the error log starts
-// every line with a date, and the access log with the address of the caller.
-var (
-	errorLogLine  = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[`)
-	accessLogLine = regexp.MustCompile(`^[0-9a-f.:]+ \[[^\]]+\] `)
-)
+// errorLogLine is a line of Edge's error log, as its container writes it to its output: it starts
+// with a date. A line of the access log is one JSON object (design section 09).
+var errorLogLine = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[`)
 
 // logged is what an Edge instance wrote to its output: all of it, and its lines of the access log
 // and of the error log.
 type logged struct {
-	all               string
-	accessLog, errLog []string
+	all       string
+	accessLog []accessLine
+	errLog    []string
+}
+
+// accessLine is one line of the access log, as written and decoded into its fields.
+type accessLine struct {
+	raw    string
+	fields map[string]string
+}
+
+// ofPath are the lines of the access log for requests to path.
+func (l logged) ofPath(path string) []accessLine {
+	return slices.DeleteFunc(slices.Clone(l.accessLog), func(line accessLine) bool { return line.fields["url.path"] != path })
 }
 
 // logged waits until the access log holds a line for each of paths, which nginx writes within a few
 // seconds, and returns what the instance wrote.
 func (e *edge) logged(t *testing.T, paths ...string) logged {
 	t.Helper()
+	return e.loggedWhen(t, func(logged) bool { return true }, paths...)
+}
+
+// loggedWhen is logged that also waits until holds accepts what the instance wrote.
+func (e *edge) loggedWhen(t *testing.T, holds func(logged) bool, paths ...string) logged {
+	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		output := logged{all: e.logs(t)}
 		for _, line := range strings.Split(output.all, "\n") {
+			var fields map[string]string
 			switch {
 			case errorLogLine.MatchString(line):
 				output.errLog = append(output.errLog, line)
-			case accessLogLine.MatchString(line):
-				output.accessLog = append(output.accessLog, line)
+			case strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &fields) == nil:
+				output.accessLog = append(output.accessLog, accessLine{raw: line, fields: fields})
 			}
 		}
-		missing := slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
-			return slices.ContainsFunc(output.accessLog, func(line string) bool { return strings.Contains(line, " "+path+" ") })
-		})
-		if len(missing) == 0 {
+		missing := slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return len(output.ofPath(path)) > 0 })
+		if len(missing) == 0 && holds(output) {
 			return output
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the access log holds no line for %q:\n%s", missing, strings.Join(output.accessLog, "\n"))
+			t.Fatalf("the access log holds no line for %q, or not what the scenario waits for:\n%s", missing, output.all)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -308,8 +323,8 @@ func TestNeitherTheCookieNorATokenAppearsInALogAndTheAccessLogHoldsNoQueryString
 		}
 	}
 	for _, line := range output.accessLog {
-		if strings.Contains(line, "?") || strings.Contains(line, "word=") {
-			t.Errorf("an access-log line carries a query string: %s", line)
+		if strings.Contains(line.raw, "?") || strings.Contains(line.raw, "word=") {
+			t.Errorf("an access-log line carries a query string: %s", line.raw)
 		}
 	}
 	// The error log has lines for the request whose upstream failed, and each carries the request

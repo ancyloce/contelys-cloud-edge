@@ -51,11 +51,17 @@ var testTools = []string{
 // ownImage is Edge's own image, which the target image builds, so it carries no digest.
 const ownImage = "contelys/edge"
 
-// images are the repositories of the other images that a scenario may start: Keycloak (ticket 11)
-// and Valkey, in which the shared limits count (ticket 16).
+// images are the repositories of the other images that a scenario may start: Keycloak (ticket 11),
+// Valkey, in which the shared limits count (ticket 16), and the telemetry products that watch Edge
+// until those of the phase 1 platform exist: the OpenTelemetry Collector, Prometheus, the
+// blackbox_exporter and the Valkey exporter (ticket 19).
 var images = []string{
 	"quay.io/keycloak/keycloak",
 	"valkey/valkey",
+	"otel/opentelemetry-collector",
+	"prom/prometheus",
+	"prom/blackbox-exporter",
+	"oliver006/redis_exporter",
 }
 
 // root is the module's directory, as seen from this package.

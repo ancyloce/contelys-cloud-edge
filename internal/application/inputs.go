@@ -168,6 +168,14 @@ type Defaults struct {
 	LocalFlood              LocalFloodLimits    `yaml:"local_flood"`
 	TrafficClasses          TrafficClasses      `yaml:"traffic_classes"`
 	HealthChecks            HealthCheckDefaults `yaml:"health_checks"`
+	Telemetry               TelemetryDefaults   `yaml:"telemetry"`
+}
+
+// TelemetryDefaults are the values of Edge's telemetry (section 09): the address, as host:port, at
+// which an Edge instance sends its spans over OTLP/HTTP to the OpenTelemetry Collector on its own
+// VM.
+type TelemetryDefaults struct {
+	TraceCollector string `yaml:"trace_collector"`
 }
 
 // HealthCheckDefaults are the values of the health checks of every deployable's upstream (section

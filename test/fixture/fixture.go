@@ -195,12 +195,18 @@ func (in *Inputs) Instances(t testing.TB, instances application.Instances) {
 // Installation replaces the installation file, with the given load-balancer addresses.
 func (in *Inputs) Installation(t testing.TB, loadBalancerAddresses ...string) {
 	t.Helper()
-	content, err := yaml.Marshal(application.Installation{
+	in.InstallationOf(t, application.Installation{
 		ApplicationHostname:    ApplicationHostname,
 		AuthenticationHostname: AuthenticationHostname,
 		LoadBalancerAddresses:  append([]string{}, loadBalancerAddresses...),
 		CollectorAddresses:     []string{},
 	})
+}
+
+// InstallationOf writes the installation file with the values of installation.
+func (in *Inputs) InstallationOf(t testing.TB, installation application.Installation) {
+	t.Helper()
+	content, err := yaml.Marshal(installation)
 	if err != nil {
 		t.Fatal(err)
 	}

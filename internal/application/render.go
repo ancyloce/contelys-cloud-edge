@@ -98,8 +98,10 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 			Cert: in.Secrets.EdgeCertificate,
 			Key:  in.Secrets.EdgeKey,
 		}},
-		// One global rule carries the local flood limits of the external listener (section 05).
-		GlobalRules: []GlobalRule{floodRule(in)},
+		// One global rule carries the local flood limits of the external listener (section 05), and one
+		// traces, counts and identifies every request (section 09).
+		GlobalRules:    []GlobalRule{floodRule(in), telemetryRule()},
+		PluginMetadata: []any{telemetryMetadata(in)},
 	}
 	for _, fragment := range in.Fragments {
 		if len(in.Instances[fragment.Slug]) == 0 {
@@ -133,6 +135,9 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 		return ApisixFile{}, err
 	}
 	file.Routes = append(file.Routes, revision)
+	if metrics, published := metricsRoute(in); published {
+		file.Routes = append(file.Routes, metrics)
+	}
 	return file, nil
 }
 
@@ -172,13 +177,11 @@ func publicRoute(in Inputs, hostname string, slug Slug, paths, methods []string)
 	}
 }
 
-// externalPlugins are the plugins of every route of the external listener, on both hostnames.
+// externalPlugins are the plugins of every route of the external listener, on both hostnames. The
+// request ID that forward-auth sends to Identity, whose contract requires one on every call
+// (section 04), comes from the telemetry rule's request-id.
 func externalPlugins(defaults Defaults) map[string]any {
 	return map[string]any{
-		// Every request carries a request ID of Edge's own, which forward-auth sends to Identity:
-		// Identity's contract requires one on every call (section 04). The caller's own is cleared
-		// before the plugin runs (section 06).
-		"request-id": RequestID{},
 		"response-rewrite": ResponseRewrite{Headers: &ResponseHeaders{Set: map[string]string{
 			"Strict-Transport-Security": defaults.StrictTransportSecurity,
 		}}},
