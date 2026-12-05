@@ -98,6 +98,8 @@ func renderApisix(in Inputs) (ApisixFile, error) {
 			Cert: in.Secrets.EdgeCertificate,
 			Key:  in.Secrets.EdgeKey,
 		}},
+		// One global rule carries the local flood limits of the external listener (section 05).
+		GlobalRules: []GlobalRule{floodRule(in)},
 	}
 	for _, fragment := range in.Fragments {
 		if len(in.Instances[fragment.Slug]) == 0 {

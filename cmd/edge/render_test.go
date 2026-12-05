@@ -374,10 +374,6 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 				"Strict-Transport-Security": "max-age=31536000",
 			}}},
 			"client-control": map[string]any{"max_body_size": 65536},
-			"limit-req": map[string]any{"rate": 300, "burst": 600, "key": "remote_addr", "rejected_code": 429,
-				"_meta": map[string]any{"priority": 2003}},
-			"limit-conn": map[string]any{"conn": 1000, "burst": 0, "default_conn_delay": 1, "key": "remote_addr",
-				"rejected_code": 429, "_meta": map[string]any{"priority": 2004}},
 		})
 		equal(t, "timeouts of "+name, route["timeout"], map[string]any{"connect": 2, "send": 10, "read": 10})
 	}
@@ -437,6 +433,30 @@ routes:
 	equal(t, "per-address limit", anonymous["limit-count"], limit(6000, "remote_addr"))
 	keycloak := file.routeWithURIs(t, "/resources/*")["plugins"].(map[string]any)
 	equal(t, "Keycloak's per-address limit", keycloak["limit-count"], limit(1500, "remote_addr"))
+}
+
+// Design section 05, with the values of the defaults file: one global rule carries the local flood
+// limits, 300 requests a second with a burst of 1,200 and 1,500 connections of each client address,
+// refused with 429, and their filter keeps them to the external listener.
+func TestTheFileCarriesTheLocalFloodLimitsInOneGlobalRuleOfTheExternalListener(t *testing.T) {
+	file := renderOK(t, newInputs(t)).apisix(t, edgeAddress)
+
+	var flood map[string]any
+	for _, rule := range file.items(t, "global_rules") {
+		if rule["id"] == "local-flood-limits" {
+			flood = rule
+		}
+	}
+	external := map[string]any{"filter": []any{[]any{"server_port", "==", externalListenerPort}}}
+	equal(t, "the global rule local-flood-limits", flood, map[string]any{
+		"id": "local-flood-limits",
+		"plugins": map[string]any{
+			"limit-req": map[string]any{"rate": 300, "burst": 1200, "key": "remote_addr", "rejected_code": 429,
+				"_meta": external},
+			"limit-conn": map[string]any{"conn": 1500, "burst": 0, "default_conn_delay": 1, "key": "remote_addr",
+				"rejected_code": 429, "_meta": external},
+		},
+	})
 }
 
 // Keycloak is an infrastructure product of the installation. An instances file without it, as the

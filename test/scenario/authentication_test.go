@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"cmp"
 	"io"
 	"net/http"
 	"slices"
@@ -66,6 +67,9 @@ type options struct {
 	keycloak bool
 	// edit, when set, changes the rendered files in out before Edge starts.
 	edit func(out string)
+	// projectsFragment, when set, is the fragment of projects in the place of
+	// authenticatedFragment.
+	projectsFragment string
 }
 
 // startEnvironment starts the environment with what the options choose.
@@ -90,7 +94,7 @@ func startEnvironment(t *testing.T, o options) environment {
 	out := setup{
 		ca: ca, stubs: []*stub{projects, authoring, collaboration}, identityPort: identityProxy.port,
 		fragments: map[application.Slug]string{
-			"projects":                authenticatedFragment,
+			"projects":                cmp.Or(o.projectsFragment, authenticatedFragment),
 			application.AuthoringSlug: authoringFragment,
 			application.IdentitySlug:  identityFragment,
 			"collaboration":           collaborationFragment,

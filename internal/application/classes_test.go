@@ -3,6 +3,7 @@ package application_test
 import (
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -25,7 +26,7 @@ func classInputs() application.Inputs {
 	in.Instances[application.KeycloakSlug] = []application.Instance{{Address: "10.0.4.1", Port: 8443, Weight: 1}}
 	in.Defaults.Identity.LimitKeyHeader = limitKeyHeader
 	in.Defaults.Keycloak.ApplicationRealm = "contelys"
-	in.Defaults.LocalFlood = application.LocalFloodLimits{RequestsPerSecond: 300, Burst: 600, Connections: 1000}
+	in.Defaults.LocalFlood = application.LocalFloodLimits{RequestsPerSecond: 300, Burst: 1200, Connections: 1500}
 	shared := application.SharedLimit{WindowS: 60, ValkeyTimeoutMS: 100}
 	in.Defaults.TrafficClasses = application.TrafficClasses{
 		Authentication: application.AuthenticationClass{
@@ -78,7 +79,7 @@ func renderedRoutes(t *testing.T, in application.Inputs) map[string]application.
 func TestEachCombinationOfAuthAndTrafficRendersThePluginsAndValuesOfItsClass(t *testing.T) {
 	routes := renderedRoutes(t, classInputs())
 
-	everyRoute := []string{"limit-conn", "limit-req", "request-id", "response-rewrite"}
+	everyRoute := []string{"request-id", "response-rewrite"}
 	cases := []struct {
 		route    string
 		plugins  []string
@@ -91,11 +92,11 @@ func TestEachCombinationOfAuthAndTrafficRendersThePluginsAndValuesOfItsClass(t *
 			600, "http_x_contelys_limit_key", application.Timeouts{Connect: 2, Send: 30, Read: 30}, 8388608},
 		{"projects HEAD /api/v1/projects", []string{"client-control", "limit-count", "traffic-label"},
 			6000, "remote_addr", application.Timeouts{Connect: 2, Send: 30, Read: 30}, 8388608},
-		{"projects PUT /api/v1/projects/*", []string{"client-control", "forward-auth", "limit-count"},
+		{"projects PUT /api/v1/projects/*", []string{"client-control", "forward-auth", "limit-conn", "limit-count"},
 			120, "http_x_contelys_limit_key", application.Timeouts{Connect: 2, Send: 120, Read: 120}, 536870912},
-		{"projects GET /api/v1/projects/*", []string{"client-control", "forward-auth", "limit-count"},
+		{"projects GET /api/v1/projects/*", []string{"client-control", "forward-auth", "limit-conn", "limit-count"},
 			120, "http_x_contelys_limit_key", application.Timeouts{Connect: 2, Send: 120, Read: 120}, 536870912},
-		{"collaboration GET /api/v1/collaboration/documents/*", []string{"forward-auth", "limit-count"},
+		{"collaboration GET /api/v1/collaboration/documents/*", []string{"forward-auth", "limit-conn", "limit-count"},
 			30, "http_x_contelys_limit_key", application.Timeouts{Connect: 2, Send: 300, Read: 300}, 0},
 		// Identity's anonymous routes keep the session cookie, which Identity alone receives.
 		{"identity POST /api/identity/v1/registrations", []string{"client-control", "limit-count"},
@@ -146,42 +147,69 @@ func TestNoRouteButAnExternalOneHasASharedLimit(t *testing.T) {
 // the route with a higher one runs before it in the access phase.
 const forwardAuthPriority = 2002
 
-// Section 05: every external route carries the local flood limits, by the client address, with 429
-// and a priority above forward-auth's, so that a flood is refused before it reaches Identity. A
-// WebSocket route counts the connections per address of its class in the place of the flood
-// limit's. The shared limit keeps its own priority, below forward-auth's, because it reads the
-// limit key that forward-auth sets.
-func TestEveryExternalRouteCarriesTheLocalFloodLimitsBeforeForwardAuth(t *testing.T) {
+// Section 05: one global rule carries the local flood limits, by the client address, with 429, so
+// that each instance counts one budget for each address across every route and every request that
+// matches none. A global rule runs before every plugin of a route, forward-auth's among them, so it
+// needs no priority, and each limit's filter keeps it to the external listener. No route carries
+// limit-req.
+func TestTheLocalFloodLimitsAreOneGlobalRuleOfTheExternalListener(t *testing.T) {
 	in := classInputs()
-	routes := renderedRoutes(t, in)
+	loads := &trial{}
+	if err, written := renderWith(in, loads); err != nil || !written {
+		t.Fatalf("got %v, written %v; want the files written", err, written)
+	}
+	file := loads.candidates[0].File
+
+	rule := slices.IndexFunc(file.GlobalRules, func(r application.GlobalRule) bool { return r.ID == application.FloodRuleID })
+	if rule < 0 {
+		t.Fatalf("global rules %+v, want one with the id %s", file.GlobalRules, application.FloodRuleID)
+	}
+	external := application.PluginMeta{Filter: [][]any{{"server_port", "==", in.Defaults.Listeners.ExternalPort}}}
+	plugins := file.GlobalRules[rule].Plugins
+	wantRequests := application.LimitReq{Rate: 300, Burst: 1200, Key: "remote_addr", RejectedCode: 429, Meta: external}
+	if requests, ok := plugins["limit-req"].(application.LimitReq); !ok || !reflect.DeepEqual(requests, wantRequests) {
+		t.Errorf("limit-req %+v, want %+v", plugins["limit-req"], wantRequests)
+	}
+	wantConnections := application.LimitConn{Conn: 1500, DefaultConnDelay: 1, Key: "remote_addr", RejectedCode: 429, Meta: external}
+	if connections, ok := plugins["limit-conn"].(application.LimitConn); !ok || !reflect.DeepEqual(connections, wantConnections) {
+		t.Errorf("limit-conn %+v, want %+v", plugins["limit-conn"], wantConnections)
+	}
+	if len(plugins) != 2 {
+		t.Errorf("the rule carries %v, want limit-req and limit-conn alone", slices.Sorted(maps.Keys(plugins)))
+	}
+	for _, route := range file.Routes {
+		if _, limited := route.Plugins["limit-req"]; limited {
+			t.Errorf("%s carries limit-req of its own", route.Name)
+		}
+	}
+}
+
+// Section 05: a WebSocket route counts the connections per address of its class on the route, and
+// a transfer route its concurrent uploads or its concurrent downloads, by the client address, with
+// 429 and a priority above forward-auth's, so that a refused request costs Identity no call. The
+// shared limit keeps its own priority, below forward-auth's, because it reads the limit key that
+// forward-auth sets. No other route has a limit of connections.
+func TestOnlyAClassWithItsOwnLimitOfConnectionsCountsThemOnItsRoutesBeforeForwardAuth(t *testing.T) {
+	routes := renderedRoutes(t, classInputs())
+	want := map[string]int{
+		"collaboration GET /api/v1/collaboration/documents/*": 500,
+		"projects PUT /api/v1/projects/*":                     50,
+		"projects GET /api/v1/projects/*":                     100,
+	}
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
-		route := routes[name]
-		requests, limitsRequests := route.Plugins["limit-req"].(application.LimitReq)
-		connections, limitsConnections := route.Plugins["limit-conn"].(application.LimitConn)
-		if external := route.Vars[0][2] == in.Defaults.Listeners.ExternalPort; !external {
-			if limitsRequests || limitsConnections {
-				t.Errorf("%s, not an external route, has a local flood limit", name)
-			}
+		connections, limited := routes[name].Plugins["limit-conn"].(application.LimitConn)
+		if limited != (want[name] > 0) {
+			t.Errorf("%s: a limit of connections %v, want %v", name, limited, want[name] > 0)
 			continue
 		}
-		if requests.Rate != 300 || requests.Burst != 600 || requests.Key != "remote_addr" || requests.RejectedCode != 429 {
-			t.Errorf("%s: limit-req %+v, want 300 a second with a burst of 600 by remote_addr, refused with 429", name, requests)
+		if !limited {
+			continue
 		}
-		want := map[string]int{
-			"collaboration GET /api/v1/collaboration/documents/*": 500,
-			"projects PUT /api/v1/projects/*":                     50,
-			"projects GET /api/v1/projects/*":                     100,
-		}[name]
-		if want == 0 {
-			want = 1000
+		if connections.Conn != want[name] || connections.Burst != 0 || connections.Key != "remote_addr" || connections.RejectedCode != 429 {
+			t.Errorf("%s: limit-conn %+v, want %d by remote_addr without a burst, refused with 429", name, connections, want[name])
 		}
-		if connections.Conn != want || connections.Burst != 0 || connections.Key != "remote_addr" || connections.RejectedCode != 429 {
-			t.Errorf("%s: limit-conn %+v, want %d by remote_addr without a burst, refused with 429", name, connections, want)
-		}
-		// APISIX's own order, limit-conn before limit-req, stays.
-		if requests.Meta.Priority <= forwardAuthPriority || connections.Meta.Priority <= requests.Meta.Priority {
-			t.Errorf("%s: priorities %d of limit-req and %d of limit-conn, want both above forward-auth's %d, limit-conn first",
-				name, requests.Meta.Priority, connections.Meta.Priority, forwardAuthPriority)
+		if connections.Meta.Priority <= forwardAuthPriority {
+			t.Errorf("%s: limit-conn's priority %d, want one above forward-auth's %d", name, connections.Meta.Priority, forwardAuthPriority)
 		}
 	}
 }
