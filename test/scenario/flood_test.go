@@ -577,8 +577,11 @@ func TestWhileValkeyCannotBeReachedEveryRouteContinuesOnTheLocalFloodLimits(t *t
 
 	// The first requests open Edge's connections, so the bound applies once Valkey is gone.
 	everyRoute(t, "with Valkey")
-	if counted := env.valkey.counters(t); len(counted) != len(routes) {
-		t.Fatalf("with Valkey the routes counted in %v, want one counter for each of the %d routes", counted, len(routes))
+	// Routes of one class share their class's counter (design section 05), so the counters hold
+	// one request of each route between them.
+	counted := env.valkey.counters(t)
+	if total := sumOf(counted); total != len(routes) {
+		t.Fatalf("with Valkey the counters %v hold %d requests, want one of each of the %d routes", counted, total, len(routes))
 	}
 
 	// A paused Valkey takes connections and answers no command, and the pause outlasts the

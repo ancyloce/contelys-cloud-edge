@@ -45,7 +45,7 @@ edge:
   - {address: 10.0.0.5, port: 9443, weight: 1}
 projects:
   - {address: 10.0.1.1, port: 8443, weight: 1}
-  - {address: projects-2.internal.test, port: 8443, weight: 0}
+  - {address: 10.0.1.2, port: 8443, weight: 0}
 authoring:
   - {address: 10.0.2.1, port: 8443, weight: 1}
 valkey:
@@ -79,7 +79,7 @@ routes:
 	equal(t, "scheme", upstream["scheme"], "https")
 	equal(t, "nodes", upstream["nodes"], []any{
 		map[string]any{"host": "10.0.1.1", "port": 8443, "weight": 1},
-		map[string]any{"host": "projects-2.internal.test", "port": 8443, "weight": 0},
+		map[string]any{"host": "10.0.1.2", "port": 8443, "weight": 0},
 	})
 	equal(t, "pass_host", upstream["pass_host"], "rewrite")
 	equal(t, "upstream_host", upstream["upstream_host"], "projects")
@@ -401,7 +401,8 @@ func TestTheAuthenticationHostnamePublishesKeycloaksThreePathFamilies(t *testing
 // forward-auth sets and per client address on an anonymous route, the routes to Keycloak among
 // them. The limit reaches Valkey over TLS, verifies its certificate against the one name that
 // every Valkey certificate carries, presents Edge's user and password, waits 100 ms for Valkey,
-// lets requests pass while it cannot be reached and answers 429 over the limit.
+// lets requests pass while it cannot be reached and answers 429 over the limit. Each counts in the
+// group of its class and of what it counts by (Q84 of Edge's plan).
 // TestNoRouteButAnExternalOneHasASharedLimit shows that no other route has one.
 func TestEveryExternalRouteCountsItsSharedLimitInValkeyOverVerifiedTLS(t *testing.T) {
 	in := newInputs(t)
@@ -415,8 +416,10 @@ routes:
 
 	file := renderOK(t, in).apisix(t, edgeAddress)
 
-	limit := func(count int, key string) map[string]any {
+	limit := func(count int, key string, plugins map[string]any) map[string]any {
+		group, _ := plugins["limit-count"].(map[string]any)["group"].(string)
 		return map[string]any{
+			"group": group,
 			"count": count, "time_window": 60, "key": key, "key_type": "var", "rejected_code": 429,
 			"policy": "redis", "allow_degradation": true,
 			"redis_host": "127.0.0.1", "redis_port": 6380, "redis_username": "edge", "redis_password": "the password of edge",
@@ -425,13 +428,21 @@ routes:
 	}
 	authenticated := file.routeWithURIs(t, "/api/v1/projects")
 	plugins := authenticated["plugins"].(map[string]any)
-	equal(t, "per-caller limit", plugins["limit-count"], limit(600, "http_x_contelys_limit_key"))
+	equal(t, "per-caller limit", plugins["limit-count"], limit(600, "http_x_contelys_limit_key", plugins))
 	equal(t, "body limit", plugins["client-control"], map[string]any{"max_body_size": 8388608})
 	equal(t, "timeouts", authenticated["timeout"], map[string]any{"connect": 2, "send": 30, "read": 30})
 	anonymous := file.routeWithURIs(t, "/api/v1/projects/*")["plugins"].(map[string]any)
-	equal(t, "per-address limit", anonymous["limit-count"], limit(6000, "remote_addr"))
+	equal(t, "per-address limit", anonymous["limit-count"], limit(6000, "remote_addr", anonymous))
 	keycloak := file.routeWithURIs(t, "/resources/*")["plugins"].(map[string]any)
-	equal(t, "Keycloak's per-address limit", keycloak["limit-count"], limit(1500, "remote_addr"))
+	equal(t, "Keycloak's per-address limit", keycloak["limit-count"], limit(1500, "remote_addr", keycloak))
+	for name, group := range map[string]any{
+		"api.caller.": plugins["limit-count"].(map[string]any)["group"], "api.address.": anonymous["limit-count"].(map[string]any)["group"],
+		"authentication.address.": keycloak["limit-count"].(map[string]any)["group"],
+	} {
+		if text, _ := group.(string); !strings.HasPrefix(text, name) || len(text) != len(name)+12 {
+			t.Errorf("the group %v, want %s and a digest of 12 hexadecimal digits", group, name)
+		}
+	}
 }
 
 // Design section 05, with the values of the defaults file: one global rule carries the local flood

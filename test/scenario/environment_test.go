@@ -421,8 +421,7 @@ type setup struct {
 	// addresses of the Edge instances, edgeAddress alone unless set.
 	revision string
 	edges    []string
-	// stubsAt is the address of every stub in the instances file, hostGateway unless set, such as
-	// the gateway's IP address.
+	// stubsAt is the address of every stub in the instances file, gatewayIP unless set.
 	stubsAt string
 	// edgeIssuer, when set, issues Edge's own certificate for the name edge in the place of ca.
 	edgeIssuer *fixture.Authority
@@ -488,16 +487,16 @@ func (s setup) renderInto(t *testing.T, out string) (string, error) {
 	}
 	// Two stubs of one deployable are two instances of it.
 	for _, stub := range s.stubs {
-		instances[stub.slug] = append(instances[stub.slug], application.Instance{Address: cmp.Or(s.stubsAt, hostGateway), Port: stub.reachedAt(), Weight: stub.weight()})
+		instances[stub.slug] = append(instances[stub.slug], application.Instance{Address: cmp.Or(s.stubsAt, gatewayIP(t)), Port: stub.reachedAt(), Weight: stub.weight()})
 	}
 	if s.identityPort != 0 {
-		instances[application.IdentitySlug] = []application.Instance{{Address: hostGateway, Port: s.identityPort, Weight: 1}}
+		instances[application.IdentitySlug] = []application.Instance{{Address: gatewayIP(t), Port: s.identityPort, Weight: 1}}
 	}
 	if s.keycloakPort != 0 {
-		instances[application.KeycloakSlug] = []application.Instance{{Address: hostGateway, Port: s.keycloakPort, Weight: 1}}
+		instances[application.KeycloakSlug] = []application.Instance{{Address: gatewayIP(t), Port: s.keycloakPort, Weight: 1}}
 	}
 	shared := s.valkeyOf(t)
-	instances[application.ValkeySlug] = []application.Instance{{Address: hostGateway, Port: shared.port, Weight: 1}}
+	instances[application.ValkeySlug] = []application.Instance{{Address: gatewayIP(t), Port: shared.port, Weight: 1}}
 	in.Write(t, filepath.Join("secrets", infrastructure.ValkeyPasswordFile), shared.password+"\n")
 	in.Instances(t, instances)
 	in.InstallationOf(t, application.Installation{
@@ -913,17 +912,30 @@ func refusedByEdge(response *http.Response) bool {
 	return response.StatusCode == http.StatusNotFound && response.Header.Get(stubHeader) == ""
 }
 
-// hostGatewayIP is the IP address at which the instance reaches this test process, the address of
-// the host gateway, as its container resolves it.
-func (e *edge) hostGatewayIP(t *testing.T) string {
-	t.Helper()
-	code, output := e.runInContainer(t, "getent", "ahostsv4", hostGateway)
-	fields := strings.Fields(output)
-	if code != 0 || len(fields) == 0 || net.ParseIP(fields[0]) == nil {
-		t.Fatalf("the container resolves no address for %s: exit code %d: %s", hostGateway, code, output)
+// gatewayIP is the IP address of the host gateway, at which a container reaches this test process:
+// the gateway of Docker's default bridge, to which host-gateway maps. The instances file names
+// every instance but Edge's own by IP address (design section 03), so a rendering writes it in the
+// place of hostGateway.
+var gatewayIP = func() func(t *testing.T) string {
+	address := sync.OnceValues(func() (string, error) {
+		provider, err := testcontainers.NewDockerProvider()
+		if err != nil {
+			return "", err
+		}
+		defer provider.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return provider.GetGatewayIP(ctx)
+	})
+	return func(t *testing.T) string {
+		t.Helper()
+		ip, err := address()
+		if err != nil {
+			t.Fatalf("the address of Docker's host gateway: %v", err)
+		}
+		return ip
 	}
-	return fields[0]
-}
+}()
 
 // control sends a request to the control listener, as the VM's probe does.
 func (e *edge) control(t *testing.T, path string) *http.Response {

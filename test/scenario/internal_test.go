@@ -370,7 +370,7 @@ func TestTheActiveCheckOfAnInstanceAtAnIPAddressVerifiesItUnderTheUpstreamsName(
 	current := setup{ca: ca, stubs: []*stub{right, impostor}}
 	out := current.render(t)
 	edge := startEdge(t, ca, out)
-	current.stubsAt = edge.hostGatewayIP(t)
+	current.stubsAt = gatewayIP(t)
 	current.applied(t, edge, out)
 
 	edge.internalCall(t, http.MethodGet, callPath("projects"), "")

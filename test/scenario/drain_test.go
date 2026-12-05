@@ -138,7 +138,7 @@ func TestRestartingTheInstancesOfADeployableOneAtATimeFailsNoCall(t *testing.T) 
 	installation := setup{ca: ca, stubs: instances}
 	out := installation.render(t)
 	edge := startEdge(t, ca, out)
-	installation.stubsAt = edge.hostGatewayIP(t)
+	installation.stubsAt = gatewayIP(t)
 	installation.applied(t, edge, out)
 	background := startTraffic(t, edge, "projects")
 
@@ -218,7 +218,7 @@ func TestARenderingKeepsTheHealthThatTheChecksFoundAtAnIPAddress(t *testing.T) {
 	installation := setup{ca: ca, stubs: []*stub{ready, notReady}}
 	out := installation.render(t)
 	edge := startEdge(t, ca, out)
-	installation.stubsAt = edge.hostGatewayIP(t)
+	installation.stubsAt = gatewayIP(t)
 	installation.applied(t, edge, out)
 	takeOut(t, edge, notReady)
 

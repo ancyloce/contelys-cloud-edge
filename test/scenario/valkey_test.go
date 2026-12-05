@@ -151,15 +151,24 @@ func (v *valkey) cli(t *testing.T, arguments ...string) string {
 	return string(output)
 }
 
-// countersOf are the counters of the routes whose id begins with prefix, such as
-// external.projects., by the value that each counts by: the limit key or the client address, the
-// last part of the counter's key.
+// countersOf are the counters of the shared limit whose group begins with prefix, such as
+// api.caller., by the value that each counts by: the limit key or the client address, the last
+// part of the counter's key, which begins with the group.
 func countersOf(counters map[string]int, prefix string) map[string]int {
 	found := map[string]int{}
 	for key, value := range counters {
-		if strings.Contains(key, "/"+prefix) {
+		if strings.Contains(key, ":"+prefix) {
 			found[key[strings.LastIndex(key, ":")+1:]] = value
 		}
 	}
 	return found
+}
+
+// sumOf is the number of requests that the counters hold between them.
+func sumOf(counters map[string]int) int {
+	total := 0
+	for _, value := range counters {
+		total += value
+	}
+	return total
 }

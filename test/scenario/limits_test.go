@@ -33,6 +33,15 @@ const (
 	collaborationRoutes = "external.collaboration."
 )
 
+// apiCallers, apiAddresses and webSocketCallers begin the groups of the shared limits that a
+// scenario reads: the api class's per caller and per client address, and the websocket class's per
+// caller (Q84 of Edge's plan).
+const (
+	apiCallers       = "api.caller."
+	apiAddresses     = "api.address."
+	webSocketCallers = "websocket.caller."
+)
+
 // limitKeyHeader is the name of the limit-key header, as the defaults file gives it.
 func limitKeyHeader(t *testing.T) string {
 	t.Helper()
@@ -142,8 +151,8 @@ func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
 		key, _ := env.identity.limitKeyOf(signedInAs(user))
 		keys[key] = true
 	}
-	// countedOn checks the counters of the routes whose id begins with prefix, on which each user
-	// sent at most perUserAtMost requests, sent in all, and returns them.
+	// countedOn checks the counters of the group that begins with prefix, in which each user sent at
+	// most perUserAtMost requests, sent in all, and returns them.
 	countedOn := func(prefix string, perUserAtMost, sent int) map[string]int {
 		t.Helper()
 		counted := countersOf(env.valkey.counters(t), prefix)
@@ -166,8 +175,8 @@ func TestManyUsersBehindOneAddressAreEachLimitedByTheirOwnKey(t *testing.T) {
 			prefix, len(counted), uncounted, sent)
 		return counted
 	}
-	counted := countedOn(projectsRoutes, each, group*each)
-	countedOn(collaborationRoutes, perUser, len(sockets))
+	counted := countedOn(apiCallers, each, group*each)
+	countedOn(webSocketCallers, perUser, len(sockets))
 
 	// Each is limited by their own key: one user spends the rest of their budget and is refused
 	// next, while another is still admitted. Once the burst is over, every worker process holds
@@ -227,10 +236,10 @@ func TestAClientsOwnLimitKeyChangesNoLimit(t *testing.T) {
 	}
 
 	counters := env.valkey.counters(t)
-	if got, want := countersOf(counters, projectsRoutes), map[string]int{env.identity.limitKey(): 1}; !maps.Equal(got, want) {
+	if got, want := countersOf(counters, apiCallers), map[string]int{env.identity.limitKey(): 1}; !maps.Equal(got, want) {
 		t.Errorf("the per-caller limit counted %v, want %v", got, want)
 	}
-	anonymous := countersOf(counters, authoringRoutes)
+	anonymous := countersOf(counters, apiAddresses)
 	if len(anonymous) != 1 || !isClientAddress(slices.Collect(maps.Keys(anonymous))[0]) {
 		t.Errorf("the per-address limit counted %v, want one request of the client address", anonymous)
 	}
@@ -249,7 +258,7 @@ func TestWithoutTheLimitKeyThePerCallerLimitCountsByTheClientAddress(t *testing.
 		t.Fatalf("got %d, want the answer of projects", got)
 	}
 
-	counted := countersOf(env.valkey.counters(t), projectsRoutes)
+	counted := countersOf(env.valkey.counters(t), apiCallers)
 	if len(counted) != 1 || !isClientAddress(slices.Collect(maps.Keys(counted))[0]) {
 		t.Errorf("the per-caller limit counted %v, want one request of the client address", counted)
 	}
@@ -276,7 +285,7 @@ func TestThePerCallerLimitReadsTheKeyThatForwardAuthSetAfterARouteConditionReadT
 		t.Fatalf("got %d, want the answer of projects", got)
 	}
 
-	if got, want := countersOf(env.valkey.counters(t), projectsRoutes), map[string]int{env.identity.limitKey(): 1}; !maps.Equal(got, want) {
+	if got, want := countersOf(env.valkey.counters(t), apiCallers), map[string]int{env.identity.limitKey(): 1}; !maps.Equal(got, want) {
 		t.Errorf("the per-caller limit counted %v, want %v", got, want)
 	}
 }
@@ -336,7 +345,7 @@ func TestEdgeCountsInValkeyOnlyOverTLSThatVerifiesItsCertificateAndItsName(t *te
 				t.Fatalf("got %d, want the answer of projects", got)
 			}
 
-			counted := countersOf(s.valkey.counters(t), projectsRoutes)
+			counted := countersOf(s.valkey.counters(t), apiAddresses)
 			if c.counts && len(counted) != 1 {
 				t.Errorf("counted %v, want one request", counted)
 			}
@@ -403,12 +412,14 @@ func TestTheLimitersSentinelPolicyHasNoSettingForTLS(t *testing.T) {
 	}
 }
 
-// Design section 05, points confirmed on the test baseline: a counter is tied to its route's id and
-// to its limit's settings. It survives a reload of the file and a change of its route that leaves
-// the limit as it is, and starts anew when the limit's settings change. A route without an id
-// takes one from its position in the file, so its counter would follow the position, and every
-// rendered route carries an explicit id.
-func TestACounterFollowsItsRoutesIDAndItsLimitsSettings(t *testing.T) {
+// Design section 05, points confirmed on the test baseline: a counter is tied to its limit's group
+// (Q84 of Edge's plan). It survives a reload of the file, a change of its route that leaves the
+// limit as it is, and a route without an id at another position in the file. A change of the
+// limit's settings under a new group, as the renderer names it, starts a new counter. Under the
+// same group, the worker keeps the settings that it read first for the group and refuses the
+// changed route, which then answers Edge's 404: so the renderer ends the group's name with a
+// digest of the settings.
+func TestACounterFollowsItsLimitsGroup(t *testing.T) {
 	t.Parallel()
 	env := startEnvironment(t, options{})
 	counted := func(t *testing.T) map[string]int {
@@ -429,57 +440,75 @@ func TestACounterFollowsItsRoutesIDAndItsLimitsSettings(t *testing.T) {
 		}
 		return key
 	}
-	projects := func(file map[string]any) map[string]any { return renderedRoute(t, file, projectsRoutes) }
+	// projects is the route of projects, also once it has no id.
+	projects := func(file map[string]any) map[string]any {
+		for _, item := range file["routes"].([]any) {
+			route := item.(map[string]any)
+			if uris, _ := route["uris"].([]any); slices.Contains(uris, any("/api/v1/projects")) {
+				return route
+			}
+		}
+		t.Fatal("the file holds no route of /api/v1/projects")
+		return nil
+	}
 
 	first := only(t, counted(t), 1)
-
-	env.applyEdited(t, func(map[string]any) {})
-	if again := only(t, counted(t), 2); again != first {
-		t.Errorf("after a reload the route counts in %s, want %s", again, first)
+	if !strings.Contains(first, ":"+apiCallers) {
+		t.Errorf("the route counts in %s, want the group %s*", first, apiCallers)
 	}
-
-	env.applyEdited(t, func(file map[string]any) {
-		projects(file)["timeout"] = map[string]any{"connect": 3, "send": 31, "read": 31}
-	})
-	if again := only(t, counted(t), 3); again != first {
-		t.Errorf("after a change of the route's timeouts it counts in %s, want %s", again, first)
-	}
-
-	env.applyEdited(t, func(file map[string]any) {
-		limit := pluginOf(t, projects(file), "limit-count")
-		limit["count"] = limit["count"].(int) + 1
-	})
-	changed := counted(t)
-	if changed[first] != 3 || len(changed) != 2 {
-		t.Fatalf("after a change of the limit's count: %v, want %s at 3 and a new counter", changed, first)
-	}
-	delete(changed, first)
-	settings := only(t, changed, 1)
-
-	// Without its id, and then at another position in the file.
-	var positions []string
-	for _, move := range []bool{false, true} {
-		env.applyEdited(t, func(file map[string]any) {
-			if !move {
-				delete(projects(file), "id")
-				return
-			}
+	steps := []struct {
+		name string
+		edit func(file map[string]any)
+	}{
+		{"a reload", func(map[string]any) {}},
+		{"a change of the route's timeouts", func(file map[string]any) {
+			projects(file)["timeout"] = map[string]any{"connect": 3, "send": 31, "read": 31}
+		}},
+		{"a route without an id", func(file map[string]any) { delete(projects(file), "id") }},
+		{"a route without an id at another position", func(file map[string]any) {
 			routes := file["routes"].([]any)
 			index := slices.IndexFunc(routes, func(item any) bool { return item.(map[string]any)["id"] == nil })
 			moved := routes[index]
 			file["routes"] = append(slices.Delete(routes, index, index+1), moved)
-		})
-		before := env.valkey.counters(t)
-		after := counted(t)
-		for key := range before {
-			delete(after, key)
+		}},
+	}
+	for i, step := range steps {
+		env.applyEdited(t, step.edit)
+		if again := only(t, counted(t), i+2); again != first {
+			t.Errorf("after %s the route counts in %s, want %s", step.name, again, first)
 		}
-		positions = append(positions, only(t, after, 1))
 	}
-	if positions[0] == settings || positions[1] == positions[0] {
-		t.Errorf("a route without an id counted in %v after %s, want a new counter for each position", positions, settings)
+	unchanged := len(steps) + 1
+
+	// The renderer names a new group for new settings.
+	var group string
+	env.applyEdited(t, func(file map[string]any) {
+		limit := pluginOf(t, projects(file), "limit-count")
+		limit["count"] = limit["count"].(int) + 1
+		group = limit["group"].(string) + "-changed"
+		limit["group"] = group
+	})
+	changed := counted(t)
+	if changed[first] != unchanged || len(changed) != 2 {
+		t.Fatalf("after a change of the limit under a new group: %v, want %s at %d and a new counter", changed, first, unchanged)
 	}
-	t.Logf("counters: %s, after the change of the limit %s, without an id %v", first, settings, positions)
+	delete(changed, first)
+	if settings := only(t, changed, 1); !strings.Contains(settings, ":"+group+":") {
+		t.Errorf("the changed limit counts in %s, want the group %s", settings, group)
+	}
+
+	// The same group with other settings.
+	env.applyEdited(t, func(file map[string]any) {
+		limit := pluginOf(t, projects(file), "limit-count")
+		limit["count"] = limit["count"].(int) + 1
+	})
+	before := env.valkey.counters(t)
+	if got := env.signedInRequest(t).StatusCode; got != http.StatusNotFound {
+		t.Errorf("the route with other settings under the same group: got %d, want Edge's 404 of a refused route", got)
+	}
+	if after := env.valkey.counters(t); !maps.Equal(after, before) {
+		t.Errorf("the refused route counted: %v, before %v", after, before)
+	}
 }
 
 // applyEdited changes the instance's apisix.yaml by hand, and waits until the instance applied it.
@@ -506,4 +535,36 @@ func (env environment) applyEdited(t *testing.T, edit func(file map[string]any))
 	waitApplied(t, time.Now(), "the edited file", func() bool {
 		return bodyOf(t, env.edge.internalGet(t, "/edge/revision")) == marker
 	})
+}
+
+// loweredAPIBudget is the api class's per-caller count in the scenario of one budget across the
+// routes of a class, lowered so that a few requests spend it.
+const loweredAPIBudget = 3
+
+// Design section 05 (Q84 of Edge's plan): the routes of one traffic class share its shared limit.
+// One caller spends the api class's per-caller budget on one route of projects and is refused on
+// the other, because both count in one counter.
+func TestACallersBudgetIsOneAcrossTheRoutesOfItsClass(t *testing.T) {
+	t.Parallel()
+	env := startEnvironment(t, options{projectsFragment: splitProjectsFragment, edit: func(out string) {
+		editRendered(t, out, func(file map[string]any) {
+			for _, item := range file["routes"].([]any) {
+				if route := item.(map[string]any); strings.HasPrefix(route["id"].(string), projectsRoutes) {
+					pluginOf(t, route, "limit-count")["count"] = loweredAPIBudget
+				}
+			}
+		})
+	}})
+	cookie := http.Header{"Cookie": {signedIn}}
+	for i := range loweredAPIBudget {
+		if got := env.edge.get(t, externalListener, "/api/v1/projects", cookie).StatusCode; got != stubStatus {
+			t.Fatalf("request %d on the first route: got %d, want the answer of projects", i+1, got)
+		}
+	}
+	if got := env.edge.get(t, externalListener, "/api/v1/projects/7", cookie).StatusCode; got != http.StatusTooManyRequests {
+		t.Errorf("the next request, on the other route: got %d, want 429 of the class's one budget", got)
+	}
+	if counted := countersOf(env.valkey.counters(t), apiCallers); len(counted) != 1 {
+		t.Errorf("the caller counts in %v, want one counter", counted)
+	}
 }
