@@ -76,8 +76,14 @@ func withClass(in Inputs, rendered Route, class TrafficClass, auth Auth) Route {
 func classConnections(connections int) LimitConn {
 	// forward-auth's priority on the test baseline, APISIX 3.21.0.
 	const forwardAuthPriority = 2002
+	return connectionsPerAddress(connections, PluginMeta{Priority: forwardAuthPriority + 1})
+}
+
+// connectionsPerAddress renders limit-conn with the given open connections of each client address,
+// a request over them refused with 429.
+func connectionsPerAddress(connections int, meta PluginMeta) LimitConn {
 	return LimitConn{Conn: connections, DefaultConnDelay: 1, Key: clientAddress,
-		RejectedCode: http.StatusTooManyRequests, Meta: PluginMeta{Priority: forwardAuthPriority + 1}}
+		RejectedCode: http.StatusTooManyRequests, Meta: meta}
 }
 
 // FloodRuleID is the id of the global rule that carries the local flood limits.
@@ -96,8 +102,7 @@ func floodRule(in Inputs) GlobalRule {
 	return GlobalRule{ID: FloodRuleID, Plugins: map[string]any{
 		"limit-req": LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
 			RejectedCode: http.StatusTooManyRequests, Meta: external},
-		"limit-conn": LimitConn{Conn: flood.Connections, DefaultConnDelay: 1, Key: clientAddress,
-			RejectedCode: http.StatusTooManyRequests, Meta: external},
+		"limit-conn": connectionsPerAddress(flood.Connections, external),
 	}}
 }
 

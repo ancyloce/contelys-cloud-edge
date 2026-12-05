@@ -12,9 +12,10 @@ type ApisixFile struct {
 	GlobalRules []GlobalRule `yaml:"global_rules"`
 }
 
-// GlobalRule is one APISIX global rule. Its plugins run for every request of every listener, before
-// the plugins of the route that the request matches, and also for a request that matches no route,
-// unless a plugin's filter leaves the request out (section 05).
+// GlobalRule is one APISIX global rule. Its plugins run for every request on a listener that APISIX
+// serves through its routes, before the plugins of the route that the request matches, and also for
+// a request that matches no route, unless a plugin's filter leaves the request out (section 05).
+// The control listener runs none: APISIX serves its control API from a server of its own.
 type GlobalRule struct {
 	ID      string         `yaml:"id"`
 	Plugins map[string]any `yaml:"plugins"`
@@ -205,7 +206,7 @@ type LimitCount struct {
 
 // PluginMeta is the part of a plugin's settings that APISIX reads for every plugin: here the
 // priority that orders the plugin among the route's others in the phase in which they run, and the
-// filter, a condition on the request's variables, without which the plugin skips the request.
+// filter, a condition on the request's variables: the plugin skips a request that does not meet it.
 type PluginMeta struct {
 	Priority int     `yaml:"priority,omitempty"`
 	Filter   [][]any `yaml:"filter,omitempty"`
