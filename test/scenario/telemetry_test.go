@@ -224,7 +224,7 @@ func TestOnlyTheCollectorsScrapeTheMetricsAndEachAlertRuleFindsItsSeries(t *test
 		"edge-other-authority": {"down", "certificate"},
 		"edge-plain-http":      {"down", "400"},
 	} {
-		for _, target := range tel.scrapedOnce(t, job) {
+		for _, target := range tel.scrapedAs(t, job, want.health) {
 			if target.Health != want.health || !strings.Contains(target.LastError, want.lastError) {
 				t.Errorf("the scrape of %s is %s with the error %q, want %s with an error that names %q",
 					job, target.Health, target.LastError, want.health, want.lastError)
@@ -290,6 +290,7 @@ func TestOnlyTheCollectorsScrapeTheMetricsAndEachAlertRuleFindsItsSeries(t *test
 		}
 		t.Logf("%s: %s answers %v", rule.name, rule.expression, found)
 	}
+	tel.rulesReadOnlyScrapedSeries(t)
 
 	// No label holds a path, a user, a request ID or a secret.
 	forbidden := []string{admittedPath, unclaimed, env.identity.limitKey(), strings.TrimPrefix(signedIn, sessionCookie+"=")}

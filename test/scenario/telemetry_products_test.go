@@ -86,6 +86,7 @@ func startTelemetry(t *testing.T, ca *fixture.Authority, shared *valkey, revisio
 		"ca.crt":       string(ca.PEM),
 		"other-ca.crt": string(other.PEM),
 		"blackbox.yml": blackboxConfig(revision),
+		alertRules:     readAlertRules(t),
 	}
 	for name, content := range files {
 		writeReadable(t, filepath.Join(dir, name), content)
@@ -118,7 +119,7 @@ func startTelemetry(t *testing.T, ca *fixture.Authority, shared *valkey, revisio
 	if err := os.Mkdir(targets, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"edge.json", "revision.json", "certificates.json"} {
+	for _, name := range []string{"edge.json", "revision.json", "other-revision.json", "certificates.json"} {
 		writeReadable(t, filepath.Join(targets, name), "[]")
 	}
 	writeReadable(t, filepath.Join(dir, "prometheus.yml"),
@@ -194,13 +195,23 @@ func (tel *telemetry) watch(t *testing.T, edge *edge) {
 	address := edge.containerAddress(t)
 	internal := net.JoinHostPort(address, portNumber(internalListener))
 	external := net.JoinHostPort(address, portNumber(externalListener))
+	revision := "https://" + internal + application.RevisionPath
+	// certificate is a listener whose certificate the exporter reads under a name, labelled as the
+	// roles of Identity and Notifications label theirs.
+	certificate := func(listener, name string) map[string]any {
+		return map[string]any{"targets": []string{listener},
+			"labels": map[string]string{"deployable": string(application.EdgeSlug), "server_name": name}}
+	}
 	targets := map[string]any{
-		"edge.json":     []any{map[string]any{"targets": []string{internal}}},
-		"revision.json": []any{map[string]any{"targets": []string{"https://" + internal + application.RevisionPath}}},
+		"edge.json": []any{map[string]any{"targets": []string{internal}}},
+		"revision.json": []any{map[string]any{"targets": []string{revision},
+			"labels": map[string]string{"deployable": string(application.EdgeSlug), "module": revisionModule}}},
+		"other-revision.json": []any{map[string]any{"targets": []string{revision},
+			"labels": map[string]string{"module": otherRevisionModule}}},
 		"certificates.json": []any{
-			map[string]any{"targets": []string{external}, "labels": map[string]string{"module": "application_certificate"}},
-			map[string]any{"targets": []string{external}, "labels": map[string]string{"module": "authentication_certificate"}},
-			map[string]any{"targets": []string{internal}, "labels": map[string]string{"module": "edge_certificate"}},
+			certificate(external, fixture.ApplicationHostname),
+			certificate(external, fixture.AuthenticationHostname),
+			certificate(internal, string(application.EdgeSlug)),
 		},
 	}
 	for name, content := range targets {
@@ -249,7 +260,13 @@ func (tel *telemetry) eventually(t *testing.T, expression string, accepts func(s
 // passed.
 func poll(t *testing.T, holds func() bool, describe func() string) {
 	t.Helper()
-	deadline := time.Now().Add(telemetryDeadline)
+	pollWithin(t, telemetryDeadline, holds, describe)
+}
+
+// pollWithin is poll with a deadline of its own.
+func pollWithin(t *testing.T, within time.Duration, holds func() bool, describe func() string) {
+	t.Helper()
+	deadline := time.Now().Add(within)
 	for !holds() {
 		if time.Now().After(deadline) {
 			t.Fatal(describe())
@@ -268,9 +285,11 @@ type scrapeTarget struct {
 	LastError string            `json:"lastError"`
 }
 
-// scrapedOnce waits until Prometheus has scraped every target of job at least once, and returns
-// them.
-func (tel *telemetry) scrapedOnce(t *testing.T, job string) []scrapeTarget {
+// scrapedAs waits until Prometheus has scraped a target of job with the health, and returns the
+// targets of job that it has scraped. Edge's metrics route answers 500 to a scrape before APISIX
+// has filled its cache of metrics, so a target that is up may read down at its first scrape (ticket
+// 19).
+func (tel *telemetry) scrapedAs(t *testing.T, job, health string) []scrapeTarget {
 	t.Helper()
 	var answer struct {
 		Data struct {
@@ -286,9 +305,9 @@ func (tel *telemetry) scrapedOnce(t *testing.T, job string) []scrapeTarget {
 				found = append(found, active)
 			}
 		}
-		return len(found) > 0
+		return slices.ContainsFunc(found, func(target scrapeTarget) bool { return target.Health == health })
 	}, func() string {
-		return fmt.Sprintf("Prometheus has not scraped the job %s: %+v", job, answer.Data.ActiveTargets)
+		return fmt.Sprintf("Prometheus has scraped no target of the job %s as %s: %+v", job, health, answer.Data.ActiveTargets)
 	})
 	return found
 }
@@ -362,51 +381,54 @@ service:
 `, portNumber(otlpHTTPPort), hostGateway, port, telemetryFiles)
 }
 
-// blackboxConfig holds the modules of the blackbox_exporter: revision reads the fixed-response
-// route and fails unless its body names revision, the configuration revision that was distributed
-// last, other_revision does the same for a revision that no instance applied, and the other three
-// complete a TLS handshake under the name of one of Edge's certificates and report the expiry of
-// its chain. Each verifies Edge's certificate against the scenario's authority and presents none
-// of its own.
+// revisionModule is the exporter's module that reads Edge's fixed-response route, which Edge's
+// Ansible role is to write with the revision that it distributed last, and which the label module
+// of the route's targets names (design section 09, ticket 23). otherRevisionModule is the
+// scenario's own, which expects a revision that no instance applied.
+const (
+	revisionModule      = "edge_revision"
+	otherRevisionModule = "other_revision"
+)
+
+// certificateModule is the scenario's module that reads a certificate under the name that the
+// label server_name of its target holds. The platform's scrape configuration is to choose the
+// module from that label, as for every deployable's listeners (issue 19 of the phase 1 platform).
+const certificateModule = "certificate_"
+
+// blackboxConfig holds the modules of the blackbox_exporter: the two modules of the revision read
+// the fixed-response route and fail unless its body names their revision, revision, the
+// configuration revision that was distributed last, or otherRevision, and a module of a certificate
+// for each name that Edge presents a certificate for, which completes a TLS handshake under that
+// name and reports the expiry of its chain. Each verifies Edge's certificate against the scenario's
+// authority and presents none of its own.
 func blackboxConfig(revision string) string {
 	tls := func(name string) string {
 		return fmt.Sprintf("{ca_file: %s/ca.crt, server_name: %s}", telemetryFiles, name)
 	}
-	return fmt.Sprintf(`modules:
-  revision:
+	route := func(module, revision string) string {
+		return fmt.Sprintf(`  %s:
     prober: http
     timeout: 5s
     http:
       valid_status_codes: [200]
       fail_if_body_not_matches_regexp: ['"revision":"%s"']
       tls_config: %s
-  other_revision:
-    prober: http
-    timeout: 5s
-    http:
-      valid_status_codes: [200]
-      fail_if_body_not_matches_regexp: ['"revision":"%s"']
-      tls_config: %s
-  application_certificate:
-    prober: tcp
-    timeout: 5s
-    tcp: {tls: true, tls_config: %s}
-  authentication_certificate:
-    prober: tcp
-    timeout: 5s
-    tcp: {tls: true, tls_config: %s}
-  edge_certificate:
-    prober: tcp
-    timeout: 5s
-    tcp: {tls: true, tls_config: %s}
-`, revision, tls(string(application.EdgeSlug)), otherRevision, tls(string(application.EdgeSlug)), tls(fixture.ApplicationHostname), tls(fixture.AuthenticationHostname),
-		tls(string(application.EdgeSlug)))
+`, module, revision, tls(string(application.EdgeSlug)))
+	}
+	config := "modules:\n" + route(revisionModule, revision) + route(otherRevisionModule, otherRevision)
+	for _, name := range []string{fixture.ApplicationHostname, fixture.AuthenticationHostname, string(application.EdgeSlug)} {
+		config += fmt.Sprintf("  %s%s:\n    prober: tcp\n    timeout: 5s\n    tcp: {tls: true, tls_config: %s}\n",
+			certificateModule, name, tls(name))
+	}
+	return config
 }
 
-// prometheusConfig scrapes every second: Edge's metrics route over TLS that verifies Edge's
-// certificate, the same route with the certificate of another authority and over plain HTTP, both
-// of which must fail, the probes of the blackbox_exporter at blackbox, and the Valkey exporter at
-// exporter.
+// prometheusConfig scrapes every second and evaluates Edge's alert rules every second: Edge's
+// metrics route over TLS that verifies Edge's certificate, the same route with the certificate of
+// another authority and over plain HTTP, both of which must fail, the probes of the
+// blackbox_exporter at blackbox, and the Valkey exporter at exporter. A probe of the revision takes
+// its module from the label module of its target, and a probe of a certificate from the label
+// server_name.
 func prometheusConfig(blackbox, exporter string) string {
 	targets := func(name string) string {
 		return fmt.Sprintf("file_sd_configs: [{files: [%s/targets/%s], refresh_interval: 1s}]", telemetryFiles, name)
@@ -418,17 +440,24 @@ func prometheusConfig(blackbox, exporter string) string {
 		return edgeOverHTTP(name, "https") +
 			fmt.Sprintf("    tls_config: {ca_file: %s/%s, server_name: %s}\n", telemetryFiles, authority, application.EdgeSlug)
 	}
-	probe := fmt.Sprintf(`    relabel_configs:
+	// probe relabels a target of the blackbox_exporter, whose module the relabelling moduleFrom
+	// chooses.
+	moduleFromLabel := "{source_labels: [module], target_label: __param_module}"
+	moduleFromServerName := fmt.Sprintf("{source_labels: [server_name], target_label: __param_module, replacement: %s$1}", certificateModule)
+	probe := func(moduleFrom string) string {
+		return fmt.Sprintf(`    relabel_configs:
       - {source_labels: [__address__], target_label: __param_target}
-      - {source_labels: [module], target_label: __param_module}
+      - %s
       - {source_labels: [__param_target], target_label: instance}
       - {target_label: __address__, replacement: %q}
-`, blackbox)
-	return "global: {scrape_interval: 1s, scrape_timeout: 1s, evaluation_interval: 1s}\nscrape_configs:\n" +
+`, moduleFrom, blackbox)
+	}
+	return "global: {scrape_interval: 1s, scrape_timeout: 1s, evaluation_interval: 1s}\n" +
+		fmt.Sprintf("rule_files: [%s/%s]\n", telemetryFiles, alertRules) + "scrape_configs:\n" +
 		edgeOverTLS("edge", "ca.crt") + edgeOverTLS("edge-other-authority", "other-ca.crt") + edgeOverHTTP("edge-plain-http", "http") +
-		"  - job_name: revision\n    metrics_path: /probe\n    params: {module: [revision]}\n    " + targets("revision.json") + "\n" + probe +
-		"  - job_name: other-revision\n    metrics_path: /probe\n    params: {module: [other_revision]}\n    " + targets("revision.json") + "\n" + probe +
-		"  - job_name: certificates\n    metrics_path: /probe\n    " + targets("certificates.json") + "\n" + probe +
+		"  - job_name: revision\n    metrics_path: /probe\n    " + targets("revision.json") + "\n" + probe(moduleFromLabel) +
+		"  - job_name: other-revision\n    metrics_path: /probe\n    " + targets("other-revision.json") + "\n" + probe(moduleFromLabel) +
+		"  - job_name: certificates\n    metrics_path: /probe\n    " + targets("certificates.json") + "\n" + probe(moduleFromServerName) +
 		fmt.Sprintf("  - job_name: valkey\n    static_configs: [{targets: [%q]}]\n", exporter)
 }
 

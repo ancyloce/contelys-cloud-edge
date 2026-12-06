@@ -529,15 +529,19 @@ func TestTheLocalFloodLimitsCountNothingOnTheLoopbackListener(t *testing.T) {
 	}
 }
 
+// limiterAlert is Edge's alert on the shared limiter (design section 09).
+const limiterAlert = "EdgeSharedLimiterUnavailable"
+
 // V07 (design section 11): while Valkey cannot be reached, because it hangs or because it refuses
 // connections, every route continues. An authenticated route, an anonymous one, Identity's
 // anonymous route, a route to Keycloak and the WebSocket route each answer as before, none refuses
 // a request because of the outage, and a request waits at most for the limiter's Valkey timeout on
 // each of its round trips. Edge's error log names each failed limit, and the local flood limits
-// keep refusing a flood on every one of them. The alert part of V07 is ticket 20's.
+// keep refusing a flood on every one of them. The limiter alert is silent while Valkey is reached
+// and fires once Valkey's availability has read 0 for the rule's duration (ticket 20).
 func TestWhileValkeyCannotBeReachedEveryRouteContinuesOnTheLocalFloodLimits(t *testing.T) {
 	t.Parallel()
-	env := startEnvironment(t, options{keycloak: true, edit: func(out string) { lowerFloodLimit(t, out) }})
+	env := startEnvironment(t, options{keycloak: true, telemetry: true, edit: func(out string) { lowerFloodLimit(t, out) }})
 	values := defaults(t)
 	routes := []struct {
 		name string
@@ -583,6 +587,8 @@ func TestWhileValkeyCannotBeReachedEveryRouteContinuesOnTheLocalFloodLimits(t *t
 	if total := sumOf(counted); total != len(routes) {
 		t.Fatalf("with Valkey the counters %v hold %d requests, want one of each of the %d routes", counted, total, len(routes))
 	}
+	env.telemetry.eventually(t, "redis_up", func(series map[string]string) bool { return series["value"] == "1" })
+	env.telemetry.silent(t, limiterAlert, time.Now())
 
 	// A paused Valkey takes connections and answers no command, and the pause outlasts the
 	// container, which stops next.
@@ -611,4 +617,5 @@ func TestWhileValkeyCannotBeReachedEveryRouteContinuesOnTheLocalFloodLimits(t *t
 				len(got), route.name, refused, admitted)
 		}
 	}
+	env.telemetry.firing(t, limiterAlert)
 }
