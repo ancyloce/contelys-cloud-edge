@@ -1,0 +1,342 @@
+# The tests of Edge's alert rules, which promtool runs: promtool test rules edge.rules.test.yaml.
+# Each test gives a rule series on which it must fire and series on which it must stay silent. The
+# scenario suite runs them, and checks besides that the scenario's Prometheus holds every series
+# that a rule reads.
+rule_files:
+  - edge.rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # From the 10th minute on, 10 of 110 responses a minute are 502s that Edge generates because an
+  # upstream refuses connections. The rate over 5 minutes passes 5% within a few minutes, and the
+  # rule fires 5 minutes later. The scrapes of the metrics route count in neither part of the ratio:
+  # counted in the whole, they would keep it below 5%.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_status{matched_uri="/edge/metrics",route="edge GET /edge/metrics",code="200",response_source="apisix"}'
+        values: '0+200x40'
+      - series: 'apisix_http_status{code="200",response_source="upstream",route="projects GET /api/v1/projects"}'
+        values: '0+100x40'
+      - series: 'apisix_http_status{code="502",response_source="nginx",route="projects GET /api/v1/projects"}'
+        values: '0x10 10+10x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: EdgeGenerates5xxResponses
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: EdgeGenerates5xxResponses
+        exp_alerts:
+          - exp_annotations:
+              summary: >-
+                More than 5% of the responses for 5 minutes are 5xx answers that Edge generated.
+              description: >-
+                Edge itself answers with 5xx: it cannot reach a domain service in time (502 or 504),
+                or the authentication call fails and forward-auth passes its 5xx on. The label route
+                of apisix_http_status names the routes that fail, and
+                EdgeUpstreamHasNoHealthyInstance or EdgeAuthenticationCallFails usually fires beside
+                this alert. Check first whether the upstream of those routes runs and is ready, then
+                Edge's error log.
+              owner: >-
+                The operator, who restores the domain service or Identity. When every upstream is
+                healthy, the platform team, which owns Edge.
+
+  # 5xx answers that a domain service sends itself, and the 500 of the metrics route before APISIX
+  # has filled its cache of metrics: neither is Edge's, and the rule stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_status{code="200",response_source="upstream",route="projects GET /api/v1/projects"}'
+        values: '0+10x40'
+      - series: 'apisix_http_status{code="500",response_source="upstream",route="projects GET /api/v1/projects"}'
+        values: '0+50x40'
+      - series: 'apisix_http_status{matched_uri="/edge/metrics",route="edge GET /edge/metrics",code="500",response_source="apisix"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: EdgeGenerates5xxResponses
+        exp_alerts: []
+
+  # From the 10th minute on, Identity answers 10 of 100 authentication calls a minute with 503, while
+  # 401 is an answer of the call and no failure.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_status{code="200",response_source="upstream",route="identity GET /internal/v1/authentication"}'
+        values: '0+80x40'
+      - series: 'apisix_http_status{code="401",response_source="upstream",route="identity GET /internal/v1/authentication"}'
+        values: '0+10x40'
+      - series: 'apisix_http_status{code="503",response_source="upstream",route="identity GET /internal/v1/authentication"}'
+        values: '0x10 10+10x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: EdgeAuthenticationCallFails
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: EdgeAuthenticationCallFails
+        exp_alerts:
+          - exp_annotations:
+              summary: >-
+                More than 5% of Edge's authentication calls to Identity fail with 5xx for 5 minutes.
+              description: >-
+                Edge admits no request to an authenticated route while the call fails: forward-auth
+                passes the call's 5xx on to the caller. A 502 means that Edge cannot reach Identity,
+                and a 503 or 504 that Identity fails or answers too late. Check first that
+                Identity's instances run and are ready, and Identity's alert
+                IdentityAuthenticationAnswers503.
+              owner: >-
+                The operator, who restores Identity, and Identity's team when Identity itself fails.
+
+  # Many refused sign-ins: 401 is no failure of the call, and the rule stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_status{code="401",response_source="upstream",route="identity GET /internal/v1/authentication"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: EdgeAuthenticationCallFails
+        exp_alerts: []
+
+  # Every call takes between 200 and 500 ms from the 10th minute on, after calls under 100 ms. The
+  # 95th percentile passes 200 ms, and the rule fires 10 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="100"}'
+        values: '0+100x10 1000x30'
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="200"}'
+        values: '0+100x10 1000x30'
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="500"}'
+        values: '0+100x40'
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: EdgeAuthenticationCallSlow
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: EdgeAuthenticationCallSlow
+        exp_alerts:
+          - exp_annotations:
+              summary: >-
+                The 95th percentile of Edge's authentication calls has been above 200 ms for 10
+                minutes.
+              description: >-
+                Every request to an authenticated route waits for the call, and a call that outlasts
+                the loopback route's timeout fails with 504. Check first the load of Identity's
+                instances and of its database, then the network between Edge and Identity.
+              owner: The operator, and Identity's team when Identity's own latency causes it.
+
+  # Every call takes less than 100 ms: the rule stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="100"}'
+        values: '0+100x40'
+      - series: 'apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: EdgeAuthenticationCallSlow
+        exp_alerts: []
+
+  # The Valkey exporter reaches Valkey for 10 minutes and then no longer.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{instance="valkey-exporter:9121"}'
+        values: '1x10 0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: EdgeSharedLimiterUnavailable
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: EdgeSharedLimiterUnavailable
+        exp_alerts:
+          - exp_labels:
+              instance: valkey-exporter:9121
+            exp_annotations:
+              summary: The Valkey exporter has not reached Valkey for 1 minute.
+              description: >-
+                Edge's shared rate limits count nothing while Valkey cannot be reached: every
+                request passes them, and only the local flood limits of each instance hold. Edge's
+                error log names each failed limit with "failed to limit count". Check first that
+                Valkey's primary runs and that the proxy in front of it follows the primary.
+              owner: The operator, who restores Valkey.
+
+  # One of the two instances of projects is unhealthy: the upstream keeps a healthy instance, and
+  # the rule stays silent. From the 10th minute on, the second instance is unhealthy too, as the
+  # first Edge instance sees it, while the second Edge instance sees it healthy.
+  - interval: 1m
+    input_series:
+      - series: 'apisix_upstream_status{instance="edge-1:9444",name="/upstreams/projects",ip="10.0.1.1",port="8443"}'
+        values: '0x30'
+      - series: 'apisix_upstream_status{instance="edge-1:9444",name="/upstreams/projects",ip="10.0.1.2",port="8443"}'
+        values: '1x10 0x20'
+      - series: 'apisix_upstream_status{instance="edge-2:9444",name="/upstreams/projects",ip="10.0.1.1",port="8443"}'
+        values: '0x30'
+      - series: 'apisix_upstream_status{instance="edge-2:9444",name="/upstreams/projects",ip="10.0.1.2",port="8443"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: EdgeUpstreamHasNoHealthyInstance
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: EdgeUpstreamHasNoHealthyInstance
+        exp_alerts:
+          - exp_labels:
+              instance: edge-1:9444
+              name: /upstreams/projects
+            exp_annotations:
+              summary: An Edge instance has found no healthy instance of an upstream for 1 minute.
+              description: >-
+                The label name is /upstreams/ and the upstream's id, the slug of a deployable. With
+                no healthy instance APISIX sends every call to all of them, so the calls mostly
+                fail. Check first that the deployable's instances run and that their readiness
+                endpoint answers.
+              owner: >-
+                The operator, and the team of the deployable when its instances do not become ready.
+
+  # One instance applies another revision than the others: its probe fails from the 5th minute on,
+  # and the rule fires for it alone 10 minutes later. A probe of another module and a failing probe
+  # of Edge's certificate are no probe of the revision.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{deployable="edge",module="edge_revision",instance="https://edge-1:9444/edge/revision"}'
+        values: '1x30'
+      - series: 'probe_success{deployable="edge",module="edge_revision",instance="https://edge-2:9444/edge/revision"}'
+        values: '1x5 0x25'
+      - series: 'probe_success{module="other_revision",instance="https://edge-1:9444/edge/revision"}'
+        values: '0x30'
+      - series: 'probe_success{deployable="edge",server_name="edge",instance="edge-1:9444"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: EdgeRevisionNotApplied
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: EdgeRevisionNotApplied
+        exp_alerts:
+          - exp_labels:
+              deployable: edge
+              module: edge_revision
+              instance: https://edge-2:9444/edge/revision
+            exp_annotations:
+              summary: >-
+                An Edge instance has not applied the distributed configuration revision for 10
+                minutes.
+              description: >-
+                The label instance names the instance's fixed-response route. It serves the routes
+                of another revision, or it cannot be reached. Check first the output of the last
+                apply, then what the instance's control listener reports and its error log, which
+                names a configuration that APISIX refused.
+              owner: >-
+                The operator, and the platform team when a rendering that Edge accepted does not
+                load.
+
+  # Every instance stays on a revision that differs from the distributed one: the rule fires for
+  # each.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{deployable="edge",module="edge_revision",instance="https://edge-1:9444/edge/revision"}'
+        values: '0x30'
+      - series: 'probe_success{deployable="edge",module="edge_revision",instance="https://edge-2:9444/edge/revision"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: EdgeRevisionNotApplied
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: EdgeRevisionNotApplied
+        exp_alerts:
+          - exp_labels:
+              deployable: edge
+              module: edge_revision
+              instance: https://edge-1:9444/edge/revision
+            exp_annotations:
+              summary: >-
+                An Edge instance has not applied the distributed configuration revision for 10
+                minutes.
+              description: >-
+                The label instance names the instance's fixed-response route. It serves the routes
+                of another revision, or it cannot be reached. Check first the output of the last
+                apply, then what the instance's control listener reports and its error log, which
+                names a configuration that APISIX refused.
+              owner: >-
+                The operator, and the platform team when a rendering that Edge accepted does not
+                load.
+          - exp_labels:
+              deployable: edge
+              module: edge_revision
+              instance: https://edge-2:9444/edge/revision
+            exp_annotations:
+              summary: >-
+                An Edge instance has not applied the distributed configuration revision for 10
+                minutes.
+              description: >-
+                The label instance names the instance's fixed-response route. It serves the routes
+                of another revision, or it cannot be reached. Check first the output of the last
+                apply, then what the instance's control listener reports and its error log, which
+                names a configuration that APISIX refused.
+              owner: >-
+                The operator, and the platform team when a rendering that Edge accepted does not
+                load.
+
+  # The tests start at the Unix epoch, so an expiry is the seconds that remain, less the minute of
+  # the evaluation. Each threshold fires for a certificate with exactly its days left and stays
+  # silent for one with 5 minutes more. A certificate of another deployable is not Edge's.
+  - interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{deployable="edge",server_name="contelys.example",instance="edge-1:9443"}'
+        values: '1814700x10'
+      - series: 'probe_ssl_earliest_cert_expiry{deployable="edge",server_name="auth.contelys.example",instance="edge-1:9443"}'
+        values: '1814400x10'
+      - series: 'probe_ssl_earliest_cert_expiry{deployable="edge",server_name="edge",instance="edge-1:9444"}'
+        values: '605100x10'
+      - series: 'probe_ssl_earliest_cert_expiry{deployable="edge",server_name="edge",instance="edge-2:9444"}'
+        values: '604800x10'
+      - series: 'probe_ssl_earliest_cert_expiry{deployable="identity",server_name="identity",instance="identity-1:8443"}'
+        values: '86400x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: EdgeCertificateExpiresWithin21Days
+        exp_alerts:
+          - exp_labels:
+              deployable: edge
+              server_name: auth.contelys.example
+              instance: edge-1:9443
+            exp_annotations:
+              summary: A certificate that Edge presents expires within 21 days.
+              description: >-
+                The label server_name names the certificate. Check first that a renewed certificate
+                was issued and that the rolling restart that applies it ran on every instance.
+              owner: The operator.
+          - exp_labels:
+              deployable: edge
+              server_name: edge
+              instance: edge-1:9444
+            exp_annotations:
+              summary: A certificate that Edge presents expires within 21 days.
+              description: >-
+                The label server_name names the certificate. Check first that a renewed certificate
+                was issued and that the rolling restart that applies it ran on every instance.
+              owner: The operator.
+          - exp_labels:
+              deployable: edge
+              server_name: edge
+              instance: edge-2:9444
+            exp_annotations:
+              summary: A certificate that Edge presents expires within 21 days.
+              description: >-
+                The label server_name names the certificate. Check first that a renewed certificate
+                was issued and that the rolling restart that applies it ran on every instance.
+              owner: The operator.
+      - eval_time: 1m
+        alertname: EdgeCertificateExpiresWithin7Days
+        exp_alerts:
+          - exp_labels:
+              deployable: edge
+              server_name: edge
+              instance: edge-2:9444
+            exp_annotations:
+              summary: A certificate that Edge presents expires within 7 days.
+              description: >-
+                The certificate's renewal failed or was not applied, and clients refuse Edge once it
+                has expired. Check first that a renewed certificate was issued and applied by a
+                rolling restart of every instance.
+              owner: The operator.

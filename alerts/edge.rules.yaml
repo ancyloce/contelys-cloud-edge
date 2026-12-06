@@ -1,0 +1,134 @@
+# Edge's alert rules (design section 09, ticket 20). Prometheus reads Edge's series from the metrics
+# route on the internal listener, Valkey's availability from the Valkey exporter, and the applied
+# revision and the certificates' expiry from the blackbox_exporter (ADR 0066). Edge's Ansible role
+# is to label the exporter's targets of Edge as Identity's and Notifications' roles label theirs,
+# deployable and server_name, and the target of the fixed-response route besides with its module
+# (ticket 23). No rule reads the label job, which the platform's Prometheus names. Every threshold is a provisional value of the design,
+# set with the first measurements (issue 21 of the phase 1 platform). Each rule's annotations are its
+# runbook entry: what it means, what to check first and who owns the fix. The tests beside this
+# file, edge.rules.test.yaml, run under promtool.
+groups:
+  - name: edge
+    rules:
+      # The source of a response separates the 5xx answers that Edge generates, such as a 502 for an
+      # upstream that it cannot reach or the 5xx of the authentication call that forward-auth passes
+      # on, from those that a domain service sends. The metrics route answers 500 to a scrape before
+      # APISIX has filled its cache of metrics, which only Prometheus sees, so the rule leaves that
+      # route out (ticket 19).
+      - alert: EdgeGenerates5xxResponses
+        expr: >-
+          sum(rate(apisix_http_status{code=~"5..",response_source!="upstream",matched_uri!="/edge/metrics"}[5m]))
+          /
+          sum(rate(apisix_http_status{matched_uri!="/edge/metrics"}[5m]))
+          > 0.05
+        for: 5m
+        annotations:
+          summary: More than 5% of the responses for 5 minutes are 5xx answers that Edge generated.
+          description: >-
+            Edge itself answers with 5xx: it cannot reach a domain service in time (502 or 504), or the
+            authentication call fails and forward-auth passes its 5xx on. The label route of
+            apisix_http_status names the routes that fail, and EdgeUpstreamHasNoHealthyInstance or
+            EdgeAuthenticationCallFails usually fires
+            beside this alert. Check first whether the upstream of those routes runs and is ready, then
+            Edge's error log.
+          owner: >-
+            The operator, who restores the domain service or Identity. When every upstream is healthy,
+            the platform team, which owns Edge.
+
+      # The loopback route carries the authentication call, and its name is the slug, the method and
+      # the path of Identity's authentication endpoint (design section 04).
+      - alert: EdgeAuthenticationCallFails
+        expr: >-
+          sum(rate(apisix_http_status{route="identity GET /internal/v1/authentication",code=~"5.."}[5m]))
+          /
+          sum(rate(apisix_http_status{route="identity GET /internal/v1/authentication"}[5m]))
+          > 0.05
+        for: 5m
+        annotations:
+          summary: More than 5% of Edge's authentication calls to Identity fail with 5xx for 5 minutes.
+          description: >-
+            Edge admits no request to an authenticated route while the call fails: forward-auth passes the
+            call's 5xx on to the caller. A 502 means that Edge cannot reach Identity, and a 503 or 504
+            that Identity fails or answers too late. Check first that Identity's instances run and are ready, and Identity's
+            alert IdentityAuthenticationAnswers503.
+          owner: >-
+            The operator, who restores Identity, and Identity's team when Identity itself fails.
+
+      # APISIX measures latencies in milliseconds. Identity's deadline on the authentication call is
+      # 250 ms (design section 13), so the rule fires before calls reach it.
+      - alert: EdgeAuthenticationCallSlow
+        expr: >-
+          histogram_quantile(0.95,
+            sum by (le) (rate(apisix_http_latency_bucket{type="request",route="identity GET /internal/v1/authentication"}[5m])))
+          > 200
+        for: 10m
+        annotations:
+          summary: The 95th percentile of Edge's authentication calls has been above 200 ms for 10 minutes.
+          description: >-
+            Every request to an authenticated route waits for the call, and a call that outlasts the
+            loopback route's timeout fails with 504. Check first the load of Identity's instances and of
+            its database, then the network between Edge and Identity.
+          owner: The operator, and Identity's team when Identity's own latency causes it.
+
+      # APISIX exports no metric of a failing limiter, which lets requests pass while Valkey cannot be
+      # reached, so the rule reads Valkey's availability (design section 05).
+      - alert: EdgeSharedLimiterUnavailable
+        expr: redis_up == 0
+        for: 1m
+        annotations:
+          summary: The Valkey exporter has not reached Valkey for 1 minute.
+          description: >-
+            Edge's shared rate limits count nothing while Valkey cannot be reached: every request passes
+            them, and only the local flood limits of each instance hold. Edge's error log names each
+            failed limit with "failed to limit count". Check first that Valkey's primary runs and that
+            the proxy in front of it follows the primary.
+          owner: The operator, who restores Valkey.
+
+      # Each instance of an upstream reads 1 while the checks find it healthy and 0 once they find it
+      # unhealthy; the series exists once the upstream has received a call (design section 07).
+      - alert: EdgeUpstreamHasNoHealthyInstance
+        expr: max by (instance, name) (apisix_upstream_status) == 0
+        for: 1m
+        annotations:
+          summary: An Edge instance has found no healthy instance of an upstream for 1 minute.
+          description: >-
+            The label name is /upstreams/ and the upstream's id, the slug of a deployable. With no
+            healthy instance APISIX sends every call to all of them, so the calls mostly fail. Check
+            first that the deployable's instances run and that their readiness endpoint answers.
+          owner: The operator, and the team of the deployable when its instances do not become ready.
+
+      # The blackbox_exporter reads the fixed-response route of every instance and fails unless the
+      # body names the revision that Ansible distributed last, which Edge's Ansible role is to write
+      # into the module edge_revision on every apply (design section 09, ADR 0066, ticket 23). One instance that disagrees and every
+      # instance on an old revision each read 0.
+      - alert: EdgeRevisionNotApplied
+        expr: probe_success{deployable="edge",module="edge_revision"} == 0
+        for: 10m
+        annotations:
+          summary: An Edge instance has not applied the distributed configuration revision for 10 minutes.
+          description: >-
+            The label instance names the instance's fixed-response route. It serves the routes of
+            another revision, or it cannot be reached. Check first the output of the last apply, then
+            what the instance's control listener reports and its error log, which names a configuration
+            that APISIX refused.
+          owner: The operator, and the platform team when a rendering that Edge accepted does not load.
+
+      # The probes report the earliest expiry of the chain that each of Edge's listeners presents: the
+      # two public hostnames and edge on the internal listener (ADR 0039).
+      - alert: EdgeCertificateExpiresWithin21Days
+        expr: probe_ssl_earliest_cert_expiry{deployable="edge"} - time() < 21 * 86400
+        annotations:
+          summary: A certificate that Edge presents expires within 21 days.
+          description: >-
+            The label server_name names the certificate. Check first that a renewed certificate was issued
+            and that the rolling restart that applies it ran on every instance.
+          owner: The operator.
+      - alert: EdgeCertificateExpiresWithin7Days
+        expr: probe_ssl_earliest_cert_expiry{deployable="edge"} - time() < 7 * 86400
+        annotations:
+          summary: A certificate that Edge presents expires within 7 days.
+          description: >-
+            The certificate's renewal failed or was not applied, and clients refuse Edge once it has
+            expired. Check first that a renewed certificate was issued and applied by a rolling restart
+            of every instance.
+          owner: The operator.
