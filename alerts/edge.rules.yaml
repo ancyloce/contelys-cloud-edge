@@ -1,12 +1,12 @@
 # Edge's alert rules (design section 09, ticket 20). Prometheus reads Edge's series from the metrics
 # route on the internal listener, Valkey's availability from the Valkey exporter, and the applied
 # revision and the certificates' expiry from the blackbox_exporter (ADR 0066). Edge's Ansible role
-# is to label the exporter's targets of Edge as Identity's and Notifications' roles label theirs,
+# labels the exporter's targets of Edge as Identity's and Notifications' roles label theirs,
 # deployable and server_name, and the target of the fixed-response route besides with its module
-# (ticket 23). No rule reads the label job, which the platform's Prometheus names. Every threshold is a provisional value of the design,
-# set with the first measurements (issue 21 of the phase 1 platform). Each rule's annotations are its
-# runbook entry: what it means, what to check first and who owns the fix. The tests beside this
-# file, edge.rules.test.yaml, run under promtool.
+# (ticket 23). No rule reads the label job, which the platform's Prometheus names. Every threshold
+# is a provisional value of the design, set with the first measurements (issue 21 of the phase 1
+# platform). Each rule's annotations are its runbook entry: what it means, what to check first and
+# who owns the fix. The tests beside this file, edge.rules.test.yaml, run under promtool.
 groups:
   - name: edge
     rules:
@@ -98,9 +98,9 @@ groups:
           owner: The operator, and the team of the deployable when its instances do not become ready.
 
       # The blackbox_exporter reads the fixed-response route of every instance and fails unless the
-      # body names the revision that Ansible distributed last, which Edge's Ansible role is to write
-      # into the module edge_revision on every apply (design section 09, ADR 0066, ticket 23). One instance that disagrees and every
-      # instance on an old revision each read 0.
+      # body names the revision that Ansible distributed last, which Edge's Ansible role writes into
+      # the module edge_revision on every apply (design section 09, ADR 0066, ticket 23). One
+      # instance that disagrees and every instance on an old revision each read 0.
       - alert: EdgeRevisionNotApplied
         expr: probe_success{deployable="edge",module="edge_revision"} == 0
         for: 10m

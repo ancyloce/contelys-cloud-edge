@@ -198,7 +198,8 @@ const forwardAuthPriority = 2002
 // that each instance counts one budget for each address across every route and every request that
 // matches none. A global rule runs before every plugin of a route, forward-auth's among them, so it
 // needs no priority, and each limit's filter keeps it to the external listener. No route carries
-// limit-req.
+// limit-req. Behind a load balancer the rule also carries real-ip, so that the limits count by the
+// client of the balancer's PROXY protocol header (section 06).
 func TestTheLocalFloodLimitsAreOneGlobalRuleOfTheExternalListener(t *testing.T) {
 	in := classInputs()
 	loads := &trial{}
@@ -221,12 +222,38 @@ func TestTheLocalFloodLimitsAreOneGlobalRuleOfTheExternalListener(t *testing.T) 
 	if connections, ok := plugins["limit-conn"].(application.LimitConn); !ok || !reflect.DeepEqual(connections, wantConnections) {
 		t.Errorf("limit-conn %+v, want %+v", plugins["limit-conn"], wantConnections)
 	}
-	if len(plugins) != 2 {
-		t.Errorf("the rule carries %v, want limit-req and limit-conn alone", slices.Sorted(maps.Keys(plugins)))
+	// Behind a load balancer the rule also takes the client address from the balancer's PROXY
+	// protocol header (section 06), in its rewrite phase, before the limits count by it.
+	wantRealIP := application.RealIP{Source: "proxy_protocol_addr", TrustedAddresses: in.Installation.LoadBalancerAddresses, Meta: external}
+	if realIP, ok := plugins["real-ip"].(application.RealIP); len(wantRealIP.TrustedAddresses) == 0 || !ok || !reflect.DeepEqual(realIP, wantRealIP) {
+		t.Errorf("real-ip %+v, want %+v", plugins["real-ip"], wantRealIP)
+	}
+	if len(plugins) != 3 {
+		t.Errorf("the rule carries %v, want limit-req, limit-conn and real-ip alone", slices.Sorted(maps.Keys(plugins)))
 	}
 	for _, route := range file.Routes {
 		if _, limited := route.Plugins["limit-req"]; limited {
 			t.Errorf("%s carries limit-req of its own", route.Name)
+		}
+	}
+
+	// Without a load balancer, as in the single-VM evaluation profile, the peer is the client.
+	in.Installation.LoadBalancerAddresses = nil
+	direct := &trial{}
+	if err, written := renderWith(in, direct); err != nil || !written {
+		t.Fatalf("without a load balancer: got %v, written %v; want the files written", err, written)
+	}
+	rules := direct.candidates[0].File.GlobalRules
+	rule = slices.IndexFunc(rules, func(r application.GlobalRule) bool { return r.ID == application.FloodRuleID })
+	if rule < 0 {
+		t.Fatalf("without a load balancer: global rules %+v, want one with the id %s", rules, application.FloodRuleID)
+	}
+	if got := slices.Sorted(maps.Keys(rules[rule].Plugins)); !slices.Equal(got, []string{"limit-conn", "limit-req"}) {
+		t.Errorf("without a load balancer the rule carries %v, want limit-conn and limit-req alone", got)
+	}
+	for _, r := range rules {
+		if _, taken := r.Plugins["real-ip"]; taken {
+			t.Errorf("without a load balancer the global rule %s carries real-ip", r.ID)
 		}
 	}
 }

@@ -239,3 +239,49 @@ func TestBehindALoadBalancerTheExternalListenerAcceptsOnlyThePROXYProtocol(t *te
 		t.Errorf("status: got %d, want the stub's %d", response.StatusCode, stubStatus)
 	}
 }
+
+// Section 06, row "Client address": behind a load balancer the client address comes from the PROXY
+// protocol header, which Edge takes only from the balancer's addresses. The test process reaches
+// Edge's published port from the gateway of Docker's default bridge, so an installation that names
+// the gateway as its balancer trusts its header, and one that names another address does not. A
+// client's own X-Forwarded-For and X-Real-IP never reach the upstream (V05).
+func TestBehindALoadBalancerTheClientAddressComesFromTheBalancersPROXYHeaderAlone(t *testing.T) {
+	t.Parallel()
+	const sentByClient = "203.0.113.9"
+	for _, c := range []struct {
+		name     string
+		balancer func(t *testing.T) string
+		trusted  bool
+	}{
+		{"from the balancer", gatewayIP, true},
+		{"from another address", func(*testing.T) string { return "192.0.2.10" }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ca := fixture.NewAuthority(t)
+			projects := startStub(t, ca, "projects", "projects")
+			edge := startEdge(t, ca, setup{
+				ca: ca, stubs: []*stub{projects}, fragments: map[application.Slug]string{"projects": projectsFragment},
+				loadBalancerAddresses: []string{c.balancer(t)},
+			}.render(t))
+
+			got := edge.getBehindProxyHeader(t, 443, "/api/v1/projects",
+				"X-Forwarded-For: "+sentByClient, "X-Real-IP: "+sentByClient)
+			if got.StatusCode != stubStatus {
+				t.Fatalf("status: got %d %q, want the stub's %d", got.StatusCode, bodyOf(t, got), stubStatus)
+			}
+			// From the balancer the client is the header's; from another address it is the peer,
+			// the gateway, whatever the header or the client's own headers say.
+			want := proxyClient
+			if !c.trusted {
+				want = gatewayIP(t)
+			}
+			received := projects.recorded()[0].parsed(t).Header
+			forwarded, realIP := received.Values("X-Forwarded-For"), received.Values("X-Real-IP")
+			if !slices.Equal(forwarded, []string{want}) || !slices.Equal(realIP, []string{want}) {
+				t.Errorf("X-Forwarded-For %q and X-Real-IP %q, want %s in each alone (the client sent %s)",
+					forwarded, realIP, want, sentByClient)
+			}
+		})
+	}
+}

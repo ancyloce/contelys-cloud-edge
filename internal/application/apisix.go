@@ -230,6 +230,16 @@ type LimitReq struct {
 	Meta         PluginMeta `yaml:"_meta"`
 }
 
+// RealIP is the configuration of the built-in real-ip plugin, which replaces a request's client
+// address with the value of the nginx variable Source, but only on a connection whose peer is one
+// of TrustedAddresses. Every later plugin, nginx's forwarded headers and the access log then see
+// the replaced address.
+type RealIP struct {
+	Source           string     `yaml:"source"`
+	TrustedAddresses []string   `yaml:"trusted_addresses"`
+	Meta             PluginMeta `yaml:"_meta"`
+}
+
 // LimitConn is the configuration of the built-in limit-conn plugin, a local limit of connections:
 // each Edge instance counts the open requests of each value of Key in its own memory, apart for
 // each route or global rule that carries the plugin, a WebSocket connection for as long as it
