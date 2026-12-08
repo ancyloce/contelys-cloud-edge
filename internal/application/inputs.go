@@ -341,5 +341,7 @@ type InstanceDefaults struct {
 	ProxyBufferSize          string `yaml:"proxy_buffer_size"`
 	Drain                    struct {
 		WorkerShutdownTimeoutS Seconds `yaml:"worker_shutdown_timeout_s"`
+		// The container's stop timeout, which edge stop-timeout prints for Edge's Ansible role.
+		ContainerStopTimeoutS Seconds `yaml:"container_stop_timeout_s"`
 	} `yaml:"drain"`
 }

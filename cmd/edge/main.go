@@ -5,6 +5,10 @@
 //	  --secrets <dir> --revision <commit> --image <reference> --out <dir>
 //	edge confirm --out <dir> --instance <address> --revision <commit> --internal <host:port>
 //	  --control <host:port> --secrets <dir>
+//	edge stop-timeout
+//
+// edge stop-timeout prints the container's stop timeout in seconds, from the embedded defaults
+// file, for Edge's Ansible role (section 08).
 package main
 
 import (
@@ -36,5 +40,15 @@ func run(args []string, stdout, stderr io.Writer, trial application.Trial, timin
 	files := infrastructure.Files{}
 	return commands.Run(args, stdout, stderr,
 		application.Renderer{Source: files, Trial: trial, Sink: files}.Render,
-		application.Confirmer{Distribution: files, Running: infrastructure.Endpoints{}, Timing: timing}.Confirm)
+		application.Confirmer{Distribution: files, Running: infrastructure.Endpoints{}, Timing: timing}.Confirm,
+		stopTimeout)
+}
+
+// stopTimeout reads the container's stop timeout from the embedded defaults file.
+func stopTimeout() (time.Duration, error) {
+	defaults, err := infrastructure.Defaults()
+	if err != nil {
+		return 0, err
+	}
+	return defaults.Instance.Drain.ContainerStopTimeoutS.Duration(), nil
 }

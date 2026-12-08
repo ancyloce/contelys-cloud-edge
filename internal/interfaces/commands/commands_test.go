@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
 	"github.com/ancyloce/contelys-cloud-edge/internal/interfaces/commands"
@@ -45,7 +46,7 @@ func TestTheCommandLineReachesTheRendererAndEachOutcomeHasItsExitCode(t *testing
 			}
 			var stdout, stderr bytes.Buffer
 
-			code := commands.Run(c.args, &stdout, &stderr, render, confirmNothing)
+			code := commands.Run(c.args, &stdout, &stderr, render, confirmNothing, stopTimeoutNever)
 
 			if code != c.code || !strings.Contains(stderr.String(), c.message) {
 				t.Errorf("exit code %d, stderr %q; want %d and %q", code, stderr.String(), c.code, c.message)
@@ -65,6 +66,43 @@ func TestTheCommandLineReachesTheRendererAndEachOutcomeHasItsExitCode(t *testing
 // confirmNothing stands for edge confirm in the tests of edge render.
 func confirmNothing(application.ConfirmRequest) (application.Answer, error) {
 	return application.Answer{}, errors.New("not called")
+}
+
+// stopTimeoutNever stands for edge stop-timeout in the tests of the other commands.
+func stopTimeoutNever() (time.Duration, error) {
+	return 0, errors.New("not called")
+}
+
+// edge stop-timeout prints the container's stop timeout in whole seconds, which Edge's Ansible role
+// gives the container, so that the value has one source, Edge's defaults file (section 08).
+func TestTheCommandLinePrintsTheContainersStopTimeoutInSeconds(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		outcome error
+		code    int
+		stdout  string
+		stderr  string
+	}{
+		{"printed", []string{"stop-timeout"}, nil, 0, "125\n", ""},
+		{"an error", []string{"stop-timeout"}, errors.New("the embedded defaults file: broken"), 2, "",
+			"edge stop-timeout: the embedded defaults file: broken"},
+		{"an argument", []string{"stop-timeout", "extra"}, nil, 2, "", "usage: edge render"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stopTimeout := func() (time.Duration, error) { return 125 * time.Second, c.outcome }
+			var stdout, stderr bytes.Buffer
+
+			code := commands.Run(c.args, &stdout, &stderr, func(application.Request) error { return errors.New("not called") },
+				confirmNothing, stopTimeout)
+
+			if code != c.code || stdout.String() != c.stdout || !strings.Contains(stderr.String(), c.stderr) {
+				t.Errorf("exit code %d, stdout %q, stderr %q; want %d, %q and %q", code, stdout.String(), stderr.String(),
+					c.code, c.stdout, c.stderr)
+			}
+		})
+	}
 }
 
 var completeConfirm = []string{"confirm",
@@ -101,7 +139,8 @@ func TestTheCommandLineReachesTheConfirmationAndEachOutcomeHasItsExitCode(t *tes
 			}
 			var stdout, stderr bytes.Buffer
 
-			code := commands.Run(c.args, &stdout, &stderr, func(application.Request) error { return errors.New("not called") }, confirm)
+			code := commands.Run(c.args, &stdout, &stderr, func(application.Request) error { return errors.New("not called") }, confirm,
+				stopTimeoutNever)
 
 			if code != c.code || !strings.Contains(stdout.String(), c.stdout) || !strings.Contains(stderr.String(), c.stderr) {
 				t.Errorf("exit code %d, stdout %q, stderr %q; want %d, %q and %q", code, stdout.String(), stderr.String(), c.code, c.stdout, c.stderr)

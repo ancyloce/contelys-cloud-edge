@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -867,6 +868,29 @@ func TestAMissingInputIsAUsageError(t *testing.T) {
 
 	if code != 2 || !strings.Contains(stderr.String(), "--out is required") {
 		t.Errorf("exit code %d, stderr %q; want 2 and the missing flag named", code, stderr.String())
+	}
+}
+
+// The container's stop timeout that edge stop-timeout prints is that of Edge's defaults file, and
+// outlasts nginx's worker_shutdown_timeout, which the same file renders into config.yaml, so that
+// Docker never cuts the drain of a restart short (section 08).
+func TestTheStopTimeoutOfTheDefaultsOutlastsTheDrainOfNginx(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"stop-timeout"}, &stdout, &stderr, loadsEverything{}, quickly)
+
+	defaults, err := infrastructure.Defaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain := defaults.Instance.Drain
+	if code != 0 || stdout.String() != fmt.Sprintf("%d\n", drain.ContainerStopTimeoutS) {
+		t.Fatalf("exit code %d, stdout %q, stderr %q; want 0 and %d", code, stdout.String(), stderr.String(),
+			drain.ContainerStopTimeoutS)
+	}
+	if drain.ContainerStopTimeoutS <= drain.WorkerShutdownTimeoutS {
+		t.Errorf("the container's stop timeout %d s does not outlast worker_shutdown_timeout %d s",
+			drain.ContainerStopTimeoutS, drain.WorkerShutdownTimeoutS)
 	}
 }
 
