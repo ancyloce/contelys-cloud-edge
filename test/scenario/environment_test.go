@@ -134,6 +134,13 @@ const (
 	// relaysFailures answers the call 502 itself, as an instance does that relays a failed
 	// call of its own.
 	relaysFailures
+	// answersMalformed answers the call with a status line and a header line without a colon, so
+	// that Edge answers the call 502. An answer without a status line would pass through instead:
+	// nginx reads it as an answer of HTTP/0.9 (ticket 25).
+	answersMalformed
+	// answersOversizedHeaders answers the call with headers of oversizedHeaders bytes, above
+	// what Edge reads of an answer's headers, so that Edge answers the call 502.
+	answersOversizedHeaders
 )
 
 // atomicOf holds a value that the stub's handlers read while a scenario sets it.
@@ -335,6 +342,16 @@ func (s *stub) answer(w http.ResponseWriter, r *http.Request) {
 	case relaysFailures:
 		w.Header().Set(stubHeader, string(s.slug))
 		w.WriteHeader(http.StatusBadGateway)
+		return
+	case answersMalformed:
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nNoColonInThisLine\r\n\r\n")
+			conn.Close()
+		}
+		return
+	case answersOversizedHeaders:
+		w.Header().Set("X-Oversized", strings.Repeat("h", oversizedHeaders))
+		answerAs(w, s.slug)
 		return
 	}
 	if s.identity != nil && !s.identity.issued(r.Header.Get("Authorization")) {
@@ -843,8 +860,8 @@ func (e *edge) raw(t *testing.T, listener, serverName, method, target, body stri
 
 // getBehindProxyHeader sends a GET for the application hostname to the external listener on a
 // connection that starts with a PROXY protocol header naming destinationPort, as a load balancer's
-// does, and returns the answer.
-func (e *edge) getBehindProxyHeader(t *testing.T, destinationPort int, target string) *http.Response {
+// does, with the header lines given, and returns the answer.
+func (e *edge) getBehindProxyHeader(t *testing.T, destinationPort int, target string, headerLines ...string) *http.Response {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", e.address(t, externalListener), exchangeTimeout)
 	if err != nil {
@@ -854,13 +871,16 @@ func (e *edge) getBehindProxyHeader(t *testing.T, destinationPort int, target st
 		t.Fatal(err)
 	}
 	secured := tls.Client(conn, &tls.Config{RootCAs: e.ca.Pool(), ServerName: fixture.ApplicationHostname})
-	return exchange(t, secured, fixture.ApplicationHostname, http.MethodGet, target, "")
+	return exchange(t, secured, fixture.ApplicationHostname, http.MethodGet, target, "", headerLines...)
 }
+
+// proxyClient is the client address that proxyLine names.
+const proxyClient = "198.51.100.7"
 
 // proxyLine is the PROXY protocol header of a client connection that a load balancer passes on to
 // destinationPort.
 func proxyLine(destinationPort int) string {
-	return "PROXY TCP4 198.51.100.7 192.0.2.20 40000 " + strconv.Itoa(destinationPort) + "\r\n"
+	return "PROXY TCP4 " + proxyClient + " 192.0.2.20 40000 " + strconv.Itoa(destinationPort) + "\r\n"
 }
 
 // dialTLS opens a connection of its own to address and completes its TLS handshake within

@@ -97,15 +97,29 @@ const FloodRuleID = "local-flood-limits"
 // refused before it costs Identity a call. Each limit's filter keeps it to the external listener:
 // the internal and loopback listeners carry the calls of deployables and forward-auth's own calls,
 // which a flood limit by the client address must not count.
+//
+// Behind a load balancer the rule also carries real-ip, which takes the client address from the
+// connection's PROXY protocol header when the connection comes from one of the balancer's
+// addresses (section 06). It runs in the rewrite phase, before the limits of the access phase, and
+// APISIX runs both phases of one global rule before the next rule, so every limit by the client
+// address, the forwarded headers and the access log see the client and not the balancer.
 func floodRule(in Inputs) GlobalRule {
 	flood := in.Defaults.LocalFlood
 	external := PluginMeta{Filter: onListener(in.Defaults.Listeners.ExternalPort)}
-	return GlobalRule{ID: FloodRuleID, Plugins: map[string]any{
+	plugins := map[string]any{
 		"limit-req": LimitReq{Rate: flood.RequestsPerSecond, Burst: flood.Burst, Key: clientAddress,
 			RejectedCode: http.StatusTooManyRequests, Meta: external},
 		"limit-conn": connectionsPerAddress(flood.Connections, external),
-	}}
+	}
+	if balancers := in.Installation.LoadBalancerAddresses; len(balancers) > 0 {
+		plugins["real-ip"] = RealIP{Source: proxyProtocolAddress, TrustedAddresses: balancers, Meta: external}
+	}
+	return GlobalRule{ID: FloodRuleID, Plugins: plugins}
 }
+
+// proxyProtocolAddress is the nginx variable that holds the client address of a connection's PROXY
+// protocol header.
+const proxyProtocolAddress = "proxy_protocol_addr"
 
 // clientAddress is the variable that holds the client address, which an anonymous route's shared
 // limit counts by.
