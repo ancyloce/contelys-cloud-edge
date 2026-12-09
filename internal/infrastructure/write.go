@@ -27,37 +27,108 @@ func (Files) Write(dir string, out application.Output) error {
 	return write(dir, out, os.Rename)
 }
 
+// Apply implements edge apply. It reads the files that edge render wrote into req.From, checks
+// them by the rules of section 03 again, and puts them into req.Out by the procedure of Write, so
+// that the instances that mount req.Out see the whole set at once, in a later second than the
+// current files (ticket 33).
+func (Files) Apply(req application.ApplyRequest) error {
+	files, err := fromCandidate(req.From, req.Out)
+	if err != nil {
+		return err
+	}
+	return replace(files, os.Rename)
+}
+
 // replacement is one file that write puts into place: its path, the new file beside it, and the
 // current file's second name, which is empty when there is no current file.
 type replacement struct {
 	path, temporary, previous string
 }
 
+// file is one file that replace puts into place, with its mode.
+type file struct {
+	path    string
+	content []byte
+	mode    os.FileMode
+	// polled marks an apisix.yaml, whose modification time APISIX checks.
+	polled bool
+}
+
+// routeFile is the apisix.yaml of the instance at address under dir. It holds keys, so only its
+// owner may read it, and APISIX checks its modification time.
+func routeFile(dir, address string, content []byte) file {
+	return file{filepath.Join(dir, address, "apisix.yaml"), content, 0o600, true}
+}
+
+// configFile is config.yaml under dir.
+func configFile(dir string, content []byte) file {
+	return file{filepath.Join(dir, "config.yaml"), content, 0o644, false}
+}
+
 // write is Write with the rename that puts each new file into place.
 func write(dir string, out application.Output, rename func(from, to string) error) error {
-	type file struct {
-		path    string
-		content []byte
-		mode    os.FileMode
-		// polled marks an apisix.yaml, whose modification time APISIX checks.
-		polled bool
-	}
 	var files []file
-	var polled []string
 	for _, instance := range out.Instances {
 		content, err := encodeRouteFile(routeFileName(instance.Address), instance.File)
 		if err != nil {
 			return err
 		}
-		path := filepath.Join(dir, instance.Address, "apisix.yaml")
-		files = append(files, file{path, content, 0o600, true})
-		polled = append(polled, path)
+		files = append(files, routeFile(dir, instance.Address, content))
 	}
 	config, err := encodeConfigFile(out.Config)
 	if err != nil {
 		return err
 	}
-	files = append(files, file{filepath.Join(dir, "config.yaml"), config, 0o644, false})
+	return replace(append(files, configFile(dir, config)), rename)
+}
+
+// fromCandidate reads the files of a rendering in the candidate directory from, the apisix.yaml of
+// each instance and config.yaml, checks them again by the rules of section 03, and returns them as
+// the files that replace puts into out.
+func fromCandidate(from, out string) ([]file, error) {
+	config, err := os.ReadFile(filepath.Join(from, "config.yaml"))
+	if err != nil {
+		return nil, fmt.Errorf("the candidate's config.yaml: %w", err)
+	}
+	if err := checkReferences("config.yaml", config); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return nil, err
+	}
+	var files []file
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(from, entry.Name(), "apisix.yaml"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRouteFile(routeFileName(entry.Name()), content); err != nil {
+			return nil, err
+		}
+		files = append(files, routeFile(out, entry.Name(), content))
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("the candidate %s holds no apisix.yaml", from)
+	}
+	return append(files, configFile(out, config)), nil
+}
+
+// replace puts files into place, all or none, each beside its current one and renamed, in a later
+// second than the current apisix.yaml files.
+func replace(files []file, rename func(from, to string) error) error {
+	var polled []string
+	for _, f := range files {
+		if f.polled {
+			polled = append(polled, f.path)
+		}
+	}
 	stamp, err := laterSecond(polled)
 	if err != nil {
 		return err

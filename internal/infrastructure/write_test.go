@@ -2,6 +2,8 @@ package infrastructure_test
 
 import (
 	"bytes"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,4 +222,139 @@ func TestTheTrialLoadRefusesAReferenceToAnEnvironmentVariableBeforeItStartsACont
 	if err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
 	}
+}
+
+// edge apply puts the files that edge render wrote into a candidate directory into the directory
+// that the instances mount, by the same procedure as a rendering into place: every file beside its
+// current one, renamed into place, and in a later second than the current files (ticket 33).
+func TestApplyPutsTheCandidateIntoPlaceInALaterSecondThanTheCurrentFiles(t *testing.T) {
+	out, candidate := t.TempDir(), t.TempDir()
+	writeOneInstance(t, out, "first")
+	apisix := filepath.Join(out, "10.0.0.5", "apisix.yaml")
+	now := time.Now()
+	if err := os.Chtimes(apisix, now, now); err != nil {
+		t.Fatal(err)
+	}
+	writeOneInstance(t, candidate, "second")
+
+	if err := (infrastructure.Files{}).Apply(application.ApplyRequest{From: candidate, Out: out}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, mode := range map[string]os.FileMode{filepath.Join("10.0.0.5", "apisix.yaml"): 0o600, "config.yaml": 0o644} {
+		want, err := os.ReadFile(filepath.Join(candidate, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: got %q, want the candidate's %q", name, got, want)
+		}
+		info, err := os.Stat(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != mode {
+			t.Errorf("%s: mode %v, want %v", name, info.Mode().Perm(), mode)
+		}
+	}
+	info, err := os.Stat(apisix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModTime().Unix() <= now.Unix() {
+		t.Errorf("the applied apisix.yaml's modification time %v lies in the second of the current one, %v", info.ModTime(), now)
+	}
+}
+
+// A candidate that breaks a rule of section 03, or lacks one of the rendered files, changes nothing
+// in the directory that the instances mount.
+func TestApplyOfABrokenCandidateWritesNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		spoil func(t *testing.T, candidate string)
+		want  string
+	}{
+		{"an apisix.yaml without the end marker", func(t *testing.T, candidate string) {
+			path := filepath.Join(candidate, "10.0.0.5", "apisix.yaml")
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, bytes.TrimSuffix(content, []byte("#END\n")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "#END"},
+		{"no config.yaml", func(t *testing.T, candidate string) {
+			if err := os.Remove(filepath.Join(candidate, "config.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}, "config.yaml"},
+		{"no apisix.yaml", func(t *testing.T, candidate string) {
+			if err := os.RemoveAll(filepath.Join(candidate, "10.0.0.5")); err != nil {
+				t.Fatal(err)
+			}
+		}, "no apisix.yaml"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, candidate := t.TempDir(), t.TempDir()
+			writeOneInstance(t, out, "current")
+			writeOneInstance(t, candidate, "candidate")
+			before := snapshot(t, out)
+			c.spoil(t, candidate)
+
+			err := infrastructure.Files{}.Apply(application.ApplyRequest{From: candidate, Out: out})
+
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("got %v, want an error that names %q", err, c.want)
+			}
+			if after := snapshot(t, out); !maps.Equal(after, before) {
+				t.Errorf("the output directory changed: %v, then %v", before, after)
+			}
+		})
+	}
+}
+
+// writeOneInstance writes into dir the files of one instance, at 10.0.0.5, whose route and plugin
+// carry id.
+func writeOneInstance(t *testing.T, dir, id string) {
+	t.Helper()
+	err := infrastructure.Files{}.Write(dir, application.Output{
+		Instances: []application.InstanceOutput{{Address: "10.0.0.5", File: application.ApisixFile{
+			Routes: []application.Route{{ID: id}, answerRoute},
+		}}},
+		Config: application.ConfigFile{Plugins: []string{id}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// snapshot reads every file under dir, by its path relative to dir.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[relative] = string(content)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }

@@ -46,7 +46,7 @@ func TestTheCommandLineReachesTheRendererAndEachOutcomeHasItsExitCode(t *testing
 			}
 			var stdout, stderr bytes.Buffer
 
-			code := commands.Run(c.args, &stdout, &stderr, render, confirmNothing, stopTimeoutNever)
+			code := commands.Run(c.args, &stdout, &stderr, commands.UseCases{Render: render})
 
 			if code != c.code || !strings.Contains(stderr.String(), c.message) {
 				t.Errorf("exit code %d, stderr %q; want %d and %q", code, stderr.String(), c.code, c.message)
@@ -61,16 +61,6 @@ func TestTheCommandLineReachesTheRendererAndEachOutcomeHasItsExitCode(t *testing
 			}
 		})
 	}
-}
-
-// confirmNothing stands for edge confirm in the tests of edge render.
-func confirmNothing(application.ConfirmRequest) (application.Answer, error) {
-	return application.Answer{}, errors.New("not called")
-}
-
-// stopTimeoutNever stands for edge stop-timeout in the tests of the other commands.
-func stopTimeoutNever() (time.Duration, error) {
-	return 0, errors.New("not called")
 }
 
 // edge stop-timeout prints the container's stop timeout in whole seconds, which Edge's Ansible role
@@ -94,8 +84,7 @@ func TestTheCommandLinePrintsTheContainersStopTimeoutInSeconds(t *testing.T) {
 			stopTimeout := func() (time.Duration, error) { return 125 * time.Second, c.outcome }
 			var stdout, stderr bytes.Buffer
 
-			code := commands.Run(c.args, &stdout, &stderr, func(application.Request) error { return errors.New("not called") },
-				confirmNothing, stopTimeout)
+			code := commands.Run(c.args, &stdout, &stderr, commands.UseCases{StopTimeout: stopTimeout})
 
 			if code != c.code || stdout.String() != c.stdout || !strings.Contains(stderr.String(), c.stderr) {
 				t.Errorf("exit code %d, stdout %q, stderr %q; want %d, %q and %q", code, stdout.String(), stderr.String(),
@@ -139,8 +128,7 @@ func TestTheCommandLineReachesTheConfirmationAndEachOutcomeHasItsExitCode(t *tes
 			}
 			var stdout, stderr bytes.Buffer
 
-			code := commands.Run(c.args, &stdout, &stderr, func(application.Request) error { return errors.New("not called") }, confirm,
-				stopTimeoutNever)
+			code := commands.Run(c.args, &stdout, &stderr, commands.UseCases{Confirm: confirm})
 
 			if code != c.code || !strings.Contains(stdout.String(), c.stdout) || !strings.Contains(stderr.String(), c.stderr) {
 				t.Errorf("exit code %d, stdout %q, stderr %q; want %d, %q and %q", code, stdout.String(), stderr.String(), c.code, c.stdout, c.stderr)
@@ -148,6 +136,45 @@ func TestTheCommandLineReachesTheConfirmationAndEachOutcomeHasItsExitCode(t *tes
 			if c.name != "a missing flag" && (received == nil || received.Out != "out" || received.Instance != "10.0.0.5" ||
 				received.Internal != "127.0.0.1:9444" || received.Control != "127.0.0.1:9090" || received.Secrets != "secrets") {
 				t.Errorf("the confirmation received %+v", received)
+			}
+		})
+	}
+}
+
+// edge apply puts the files of a candidate directory into place (ticket 33). Both flags are
+// required, and the command refuses a candidate that is the output directory itself.
+func TestTheCommandLineReachesTheApplyAndEachOutcomeHasItsExitCode(t *testing.T) {
+	complete := []string{"apply", "--from", "candidate", "--out", "rendered"}
+	cases := []struct {
+		name    string
+		args    []string
+		outcome error
+		code    int
+		stderr  string
+		reached bool
+	}{
+		{"applied", complete, nil, 0, "", true},
+		{"an error", complete, errors.New("candidate/config.yaml: no such file"), 2, "edge apply: candidate/config.yaml: no such file", true},
+		{"a missing flag", complete[:3], nil, 2, "edge apply: --out is required", false},
+		{"the same directory", []string{"apply", "--from", "rendered", "--out", "rendered"}, nil, 2,
+			"edge apply: --from and --out name the same directory", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var received *application.ApplyRequest
+			apply := func(req application.ApplyRequest) error {
+				received = &req
+				return c.outcome
+			}
+			var stdout, stderr bytes.Buffer
+
+			code := commands.Run(c.args, &stdout, &stderr, commands.UseCases{Apply: apply})
+
+			if code != c.code || !strings.Contains(stderr.String(), c.stderr) {
+				t.Errorf("exit code %d, stderr %q; want %d and %q", code, stderr.String(), c.code, c.stderr)
+			}
+			if c.reached != (received != nil) || received != nil && (received.From != "candidate" || received.Out != "rendered") {
+				t.Errorf("the apply received %+v, want it reached: %v", received, c.reached)
 			}
 		})
 	}

@@ -894,6 +894,33 @@ func TestTheStopTimeoutOfTheDefaultsOutlastsTheDrainOfNginx(t *testing.T) {
 	}
 }
 
+// A rendering into a candidate directory that edge apply then puts into place leaves the same files
+// as a rendering into place (ticket 33).
+func TestARenderingThatEdgeApplyPutsIntoPlaceEqualsARenderingIntoPlace(t *testing.T) {
+	in := newInputs(t)
+	in.Fragment(t, "projects", `
+routes:
+  - {paths: [/api/v1/projects], methods: [GET], auth: anonymous}
+`)
+	direct := renderOK(t, in)
+	candidate, applied := t.TempDir(), t.TempDir()
+	var stdout, stderr bytes.Buffer
+	if code := run(in.Args(candidate), &stdout, &stderr, loadsEverything{}, quickly); code != 0 {
+		t.Fatalf("render exited with %d: %s", code, stderr.String())
+	}
+
+	code := run([]string{"apply", "--from", candidate, "--out", applied}, &stdout, &stderr, loadsEverything{}, quickly)
+
+	if code != 0 {
+		t.Fatalf("apply exited with %d: %s", code, stderr.String())
+	}
+	for _, name := range []string{"config.yaml", filepath.Join(edgeAddress, "apisix.yaml")} {
+		if !bytes.Equal(output{applied}.read(t, name), direct.read(t, name)) {
+			t.Errorf("%s differs from a rendering into place", name)
+		}
+	}
+}
+
 // The trial load starts a container, which the scenarios exercise. These tests hand the command a
 // trial load whose instance loads everything, drops every route, or cannot run.
 

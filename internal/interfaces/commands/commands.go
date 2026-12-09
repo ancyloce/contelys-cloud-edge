@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/ancyloce/contelys-cloud-edge/internal/application"
@@ -23,12 +24,19 @@ const (
 
 const usage = `usage: edge render --instances <file> --installation <file> --fragments <dir> --contracts <dir> --secrets <dir> --revision <commit> --image <reference> --out <dir>
        edge confirm --out <dir> --instance <address> --revision <commit> --internal <host:port> --control <host:port> --secrets <dir>
-       edge stop-timeout`
+       edge stop-timeout
+       edge apply --from <dir> --out <dir>`
 
-// Run runs one command and returns its exit code. render is the use case behind edge render,
-// confirm the one behind edge confirm, and stopTimeout the one behind edge stop-timeout.
-func Run(args []string, stdout, stderr io.Writer, render func(application.Request) error,
-	confirm func(application.ConfirmRequest) (application.Answer, error), stopTimeout func() (time.Duration, error)) int {
+// UseCases are the use cases behind the commands, one for each.
+type UseCases struct {
+	Render      func(application.Request) error
+	Confirm     func(application.ConfirmRequest) (application.Answer, error)
+	StopTimeout func() (time.Duration, error)
+	Apply       func(application.ApplyRequest) error
+}
+
+// Run runs one command with its use case and returns its exit code.
+func Run(args []string, stdout, stderr io.Writer, useCases UseCases) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return Failed
@@ -48,7 +56,7 @@ func Run(args []string, stdout, stderr io.Writer, render func(application.Reques
 		if !parse(flags, args[1:], stderr) {
 			return Failed
 		}
-		return outcome("render", render(req), stderr)
+		return outcome("render", useCases.Render(req), stderr)
 	case "confirm":
 		var req application.ConfirmRequest
 		flags := newFlags("confirm", stderr)
@@ -61,7 +69,7 @@ func Run(args []string, stdout, stderr io.Writer, render func(application.Reques
 		if !parse(flags, args[1:], stderr) {
 			return Failed
 		}
-		answer, err := confirm(req)
+		answer, err := useCases.Confirm(req)
 		if err == nil {
 			fmt.Fprintf(stdout, "edge confirm: %s applied revision %s with digest %s\n", req.Instance, answer.Revision, answer.Digest)
 		}
@@ -71,11 +79,24 @@ func Run(args []string, stdout, stderr io.Writer, render func(application.Reques
 			fmt.Fprintln(stderr, usage)
 			return Failed
 		}
-		timeout, err := stopTimeout()
+		timeout, err := useCases.StopTimeout()
 		if err == nil {
 			fmt.Fprintf(stdout, "%d\n", int(timeout/time.Second))
 		}
 		return outcome("stop-timeout", err, stderr)
+	case "apply":
+		var req application.ApplyRequest
+		flags := newFlags("apply", stderr)
+		flags.StringVar(&req.From, "from", "", "the candidate directory into which edge render wrote")
+		flags.StringVar(&req.Out, "out", "", "the directory that the instances mount")
+		if !parse(flags, args[1:], stderr) {
+			return Failed
+		}
+		if filepath.Clean(req.From) == filepath.Clean(req.Out) {
+			fmt.Fprintln(stderr, "edge apply: --from and --out name the same directory")
+			return Failed
+		}
+		return outcome("apply", useCases.Apply(req), stderr)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return Failed

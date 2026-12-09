@@ -6,9 +6,13 @@
 //	edge confirm --out <dir> --instance <address> --revision <commit> --internal <host:port>
 //	  --control <host:port> --secrets <dir>
 //	edge stop-timeout
+//	edge apply --from <dir> --out <dir>
 //
 // edge stop-timeout prints the container's stop timeout in seconds, from the embedded defaults
-// file, for Edge's Ansible role (section 08).
+// file, for Edge's Ansible role (section 08). edge apply puts the files that edge render wrote into
+// a candidate directory into the directory that the instances mount, by the same procedure as a
+// rendering into place, for a restart that applies them only after the instance left service
+// (ticket 33).
 package main
 
 import (
@@ -38,10 +42,12 @@ func main() {
 // exercise, and a shorter timing.
 func run(args []string, stdout, stderr io.Writer, trial application.Trial, timing application.Timing) int {
 	files := infrastructure.Files{}
-	return commands.Run(args, stdout, stderr,
-		application.Renderer{Source: files, Trial: trial, Sink: files}.Render,
-		application.Confirmer{Distribution: files, Running: infrastructure.Endpoints{}, Timing: timing}.Confirm,
-		stopTimeout)
+	return commands.Run(args, stdout, stderr, commands.UseCases{
+		Render:      application.Renderer{Source: files, Trial: trial, Sink: files}.Render,
+		Confirm:     application.Confirmer{Distribution: files, Running: infrastructure.Endpoints{}, Timing: timing}.Confirm,
+		StopTimeout: stopTimeout,
+		Apply:       files.Apply,
+	})
 }
 
 // stopTimeout reads the container's stop timeout from the embedded defaults file.
