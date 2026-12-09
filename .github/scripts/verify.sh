@@ -26,6 +26,7 @@ npm ci
 npx nx run edge:lint
 npx nx run edge:test
 npx nx run edge:build
+npx nx run edge:contract-test
 npx nx run edge:image
 scan contelys/edge
 npx nx run edge:scenario-test

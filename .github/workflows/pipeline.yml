@@ -22,10 +22,14 @@ jobs:
       contents: read
     steps:
       # Every repository is public, so the checkout needs no credential. Until they are private,
-      # the GitHub Apps of rule 8 under "Submodules" are not needed.
+      # the GitHub Apps of rule 8 under "Submodules" are not needed. The full depth reaches the
+      # submodules and the tags: contract-test reads the previous released version of the shared
+      # contracts from their version tags, and the latest product version from the parent's tags
+      # product/… (ADR 0057).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/contelys-cloud
+          fetch-depth: 0
           submodules: true
           persist-credentials: false
       - name: Edge at the commit under test
@@ -65,9 +69,11 @@ jobs:
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --silent 2>/dev/null; then
             echo "::error::v$VERSION exists already"; exit 1
           fi
+      # The full depth, as in the check above: contract-test reads the tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/contelys-cloud
+          fetch-depth: 0
           submodules: true
           persist-credentials: false
       - name: Edge at the commit under test
