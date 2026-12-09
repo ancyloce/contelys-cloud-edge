@@ -22,6 +22,10 @@
       "command": "docker build --tag contelys/edge .",
       "options": { "cwd": "{projectRoot}" }
     },
+    "contract-test": {
+      "command": "go test -tags contract -count=1 ./test/contract/...",
+      "options": { "cwd": "{projectRoot}", "env": { "GOWORK": "off" } }
+    },
     "scenario-test": {
       "command": "go test -tags scenario -count=1 ./test/scenario/...",
       "options": { "cwd": "{projectRoot}", "env": { "GOWORK": "off" } },
