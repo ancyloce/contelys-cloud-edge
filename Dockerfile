@@ -16,7 +16,8 @@ USER root
 # baseline brings the fix.
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends --only-upgrade --no-remove \
-      libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
+      bsdutils libblkid1 libc-bin libc6 libmount1 libpam-modules libpam-modules-bin libpam-runtime \
+      libpam0g libsmartcols1 libuuid1 libzstd1 mount util-linux util-linux-extra zlib1g \
  && rm -rf /var/lib/apt/lists/*
 
 # APISIX reads its routes only from conf/apisix.yaml. The link points into /etc/edge/routes, where each
