@@ -1,14 +1,16 @@
 # Edge's defaults: every value that the renderer needs (Edge detailed design, section 05).
 # Ticket 03 of Edge's plan set them on 2026-11-23, and the renderer embeds this
-# file (Edge ADR 0002). Every value is provisional: production values come from measuring tail
-# latency, false rejections, peak concurrency and resource use (section 05).
+# file (Edge ADR 0002). Every value but Identity's is provisional: production values come from
+# measuring tail latency, false rejections, peak concurrency and resource use (section 05).
+# Identity's values are those of Identity's contract (below).
 status: provisional
 
 # The largest group of users expected behind one client address. The per-address limits and the
 # local flood limits admit it, and V22 runs with it.
 group_behind_one_address: 250
 
-# Identity's values, provisional until Identity's OpenAPI contract states them (section 13).
+# Identity's values, as Identity's OpenAPI contract states them on its operation authenticate: its
+# path and x-contelys-authentication. The target contract-test checks that the two agree (ticket 26).
 identity:
   authentication_path: /internal/v1/authentication
   limit_key_header: X-Contelys-Limit-Key

@@ -18,10 +18,10 @@ import (
 // contracts: contracts/openapi/<slug>/openapi.yaml, in OpenAPI 3.0.3 (layout standard).
 const ContractFile = "openapi.yaml"
 
-// readContracts reads the paths of the OpenAPI contract of each deployable that ships a fragment,
+// ReadContracts reads the paths of the OpenAPI contract of each deployable that ships a fragment,
 // from <dir>/<slug>/openapi.yaml. A deployable without that file has no entry, so the application
 // refuses its fragment unless it is Authoring's.
-func readContracts(dir string, fragments []application.Fragment) (map[application.Slug][]string, error) {
+func ReadContracts(dir string, fragments []application.Fragment) (map[application.Slug][]string, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, fmt.Errorf("the contracts directory: %w", err)
 	}

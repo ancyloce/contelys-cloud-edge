@@ -73,18 +73,30 @@ func check(in Inputs) error {
 		}
 	}
 
-	for _, fragment := range in.Fragments {
-		if !fragment.Slug.valid() {
-			return &Refusal{Fragment: fragment.Slug, Rule: "the directory name is not a slug"}
-		}
-		if err := checkPaths(fragment, in.Contracts); err != nil {
-			return err
-		}
+	if err := CheckFragments(in.Fragments, in.Contracts); err != nil {
+		return err
 	}
 	if len(in.Instances[IdentitySlug]) == 0 && requiresAuthentication(in.Fragments) {
 		return fmt.Errorf("the instances file lists no instance of %s, which every route with auth: %s calls", IdentitySlug, AuthRequired)
 	}
-	return checkConflicts(in.Fragments)
+	return nil
+}
+
+// CheckFragments applies the rules of the route fragments that need no other input than the
+// deployables' OpenAPI contracts: each directory name is a slug, each path keeps the rules of its
+// fragment and is a path of the deployable's contract, and no two fragments claim one path. The
+// renderer applies them to the contracts that it reads, and the target contract-test to each
+// baseline of the shared contracts (ticket 26).
+func CheckFragments(fragments []Fragment, contracts map[Slug][]string) error {
+	for _, fragment := range fragments {
+		if !fragment.Slug.valid() {
+			return &Refusal{Fragment: fragment.Slug, Rule: "the directory name is not a slug"}
+		}
+		if err := checkPaths(fragment, contracts); err != nil {
+			return err
+		}
+	}
+	return checkConflicts(fragments)
 }
 
 // requiresAuthentication reports whether a route of the fragments needs an authenticated caller.

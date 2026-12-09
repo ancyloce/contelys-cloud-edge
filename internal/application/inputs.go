@@ -203,14 +203,16 @@ type PassiveCheckDefaults struct {
 	BadGateways int `yaml:"bad_gateways"`
 }
 
-// IdentityDefaults are the values of Identity's contract that Edge depends on. They are provisional
-// until Identity's OpenAPI contract states them (section 13). The renderer writes the path and the
-// name of the limit-key header, and the stub Identity of the scenarios keeps to the sizes.
+// IdentityDefaults are the values of Identity's contract that Edge depends on, as the contract
+// states them on its operation authenticate, and the target contract-test checks that it still does
+// (ticket 26). The renderer writes the path and the name of the limit-key header, and the stub
+// Identity of the scenarios keeps to the sizes.
 type IdentityDefaults struct {
-	AuthenticationPath    string `yaml:"authentication_path"`
-	LimitKeyHeader        string `yaml:"limit_key_header"`
-	LimitKeyMaxBytes      int    `yaml:"limit_key_max_bytes"`
-	InternalTokenMaxBytes int    `yaml:"internal_token_max_bytes"`
+	AuthenticationPath    string       `yaml:"authentication_path"`
+	LimitKeyHeader        string       `yaml:"limit_key_header"`
+	LimitKeyMaxBytes      int          `yaml:"limit_key_max_bytes"`
+	DeadlineMS            Milliseconds `yaml:"deadline_ms"`
+	InternalTokenMaxBytes int          `yaml:"internal_token_max_bytes"`
 }
 
 // KeycloakDefaults are the values of Keycloak that Edge's own routes to it carry. Identity owns the

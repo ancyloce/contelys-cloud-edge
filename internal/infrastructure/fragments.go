@@ -21,7 +21,10 @@ import (
 // renderer reads <fragments>/<slug>/route-fragment.yaml for every deployable that has one.
 const FragmentFile = "route-fragment.yaml"
 
-func readFragments(dir string) ([]application.Fragment, error) {
+// ReadFragments reads <dir>/<slug>/route-fragment.yaml for every directory of dir that holds one,
+// checks each against the fragment schema and decodes it. The renderer and the target
+// contract-test read the fragments through it.
+func ReadFragments(dir string) ([]application.Fragment, error) {
 	schema, err := fragmentSchema()
 	if err != nil {
 		return nil, err

@@ -55,11 +55,11 @@ func (Files) Read(req application.Request) (application.Inputs, error) {
 	if err := decodeStrict(req.Installation, &installation); err != nil {
 		return application.Inputs{}, err
 	}
-	fragments, err := readFragments(req.Fragments)
+	fragments, err := ReadFragments(req.Fragments)
 	if err != nil {
 		return application.Inputs{}, err
 	}
-	contracts, err := readContracts(req.Contracts, fragments)
+	contracts, err := ReadContracts(req.Contracts, fragments)
 	if err != nil {
 		return application.Inputs{}, err
 	}
