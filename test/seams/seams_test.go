@@ -30,12 +30,14 @@ import (
 
 // seams are the directories, relative to the module, in which a test may sit: the renderer's rules
 // beside the code that owns each of them and its exit codes beside the command line, the running
-// Edge in test/scenario, and the checks that lint runs.
+// Edge in test/scenario, the fast checks against the shared contracts in test/contract, and the
+// checks that lint runs.
 var seams = []string{
 	"cmd/edge",
 	"internal/application",
 	"internal/infrastructure",
 	"internal/interfaces/commands",
+	"test/contract",
 	"test/scenario",
 	"test/seams",
 	"test/comments",

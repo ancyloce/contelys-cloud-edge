@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info:
+  title: The fixture's contract
+  version: 0.0.0
+paths:
+  /api/example/v1/things:
+    get:
+      responses:
+        "200":
+          description: The things.
+    post:
+      responses:
+        "201":
+          description: A new thing.
+  /api/example/v1/things/{thing}:
+    get:
+      parameters:
+        - name: thing
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One thing.

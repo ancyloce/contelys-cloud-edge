@@ -47,7 +47,7 @@ const identityBody = `{"title":"a body of the stub Identity"}` + "\n"
 // certificate and requires one on its authentication endpoint alone, where the name must be edge,
 // as Identity does. There it records every call byte for byte and answers what the scenario
 // selected. It keeps to the authentication operation of Identity's OpenAPI contract, with the
-// values of the defaults file, which are provisional until the stub reads that contract (ticket
+// values of the defaults file, which the target contract-test checks against that contract (ticket
 // 26): the path, the name of the limit-key header, and an internal token and a limit key of the
 // largest size and in the form that the contract allows. On every other path it answers as the stub
 // of a deployable does, without asking for a certificate, as Identity does on the routes of its own

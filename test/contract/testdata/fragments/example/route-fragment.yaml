@@ -1,0 +1,10 @@
+# The fixture's route fragment: an exact path and a prefix, each a path of the fixture's contract.
+routes:
+  - paths: [/api/example/v1/things]
+    methods: [GET, POST]
+    auth: required
+    traffic: api
+  - paths: [/api/example/v1/things/*]
+    methods: [GET]
+    auth: required
+    traffic: api
